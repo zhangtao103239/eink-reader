@@ -1,0 +1,63 @@
+# 墨水阅读（EinkReader）
+
+纯 Java + 系统原生 View 的墨水屏 TXT / EPUB 阅读器，零第三方依赖，APK 约 90KB。
+
+## 功能
+- **本地书架**：手动点「扫描」递归扫描 /sdcard（跳过隐藏目录、DCIM/Music 等，MediaStore 补充），支持 `.txt` 与 `.epub`；「管理」可移除书籍（移除后不再自动加入）。
+- **阅读进度**：按全书字符偏移保存（翻页/暂停/退出即存），书架显示已读百分比，再打开回到上次那一页。
+- **墨水屏设计**：纯白底 #FFFFFF + 纯黑字 #000000（可切夜间反色），禁用窗口/Activity 动画与过渡，按钮按下反色反馈无涟漪，翻页整页重绘。
+- **自动切分目录**：识别「第X章/节/回/卷/集/部/篇」「卷X」「序章/楔子/引子/前言/尾声/后记/番外/完本感言」「Chapter N」；识别不到则按 4000 字分节；超长章节（>12000 字）自动续切。目录浮层可跳转。
+- **EPUB 支持**：纯 Java 解析（container.xml → OPF → spine → xhtml 转纯文本；目录读 EPUB2 toc.ncx / EPUB3 nav.xhtml，无目录用 h1~h3/title 兜底）。
+- **字体**：
+  - 系统通用：衬线（默认）/ 无衬线 / 等宽
+  - 系统字体列表：扫描 `/system/fonts` 等目录（≥400KB），TTC 自动选简体 SC 字面
+  - 选择器内**每条字体直接渲染预览文字**「永字八法 中文阅读 天地玄黄 123」
+  - 支持 SAF 导入本地 `.ttf/.otf/.ttc`
+- **排版调节**：
+  - 字号 12–48sp；行距 1.0–2.6；**字重 0–100 拖拽条**（0 常规，100 描边 5% 字号）
+  - 左边距 0–64 / 右边距 0–64 / 上边距 0–80 / 下边距 -80–64（可为负，压掉底部空白）
+  - 段首缩进两格（自动去原行首空白，标题行不缩进）
+  - 夜间反色、阅读常亮可开关
+- **操作**：点击屏幕左 30% 上一页 / 右 30% 下一页 / 中间 40% 呼出工具栏；长按 = 工具栏；音量键、方向键、空格、PageUp/Down 翻页。
+- **其他**：页脚显示章节名 + `页/总页 百分比`；全屏；编码自动识别（UTF-8 / UTF-16 BOM / GB18030）；>64MB 拒绝；返回键逐级关闭浮层/工具栏后回书架，书架 2 秒内按两次才退出。
+
+## 构建
+```bash
+export GRADLE_USER_HOME=~/.gradle
+~/.gradle/wrapper/dists/gradle-8.5-bin/*/gradle-8.5/bin/gradle --no-daemon --offline :app:assembleRelease
+# 产物: app/build/outputs/apk/release/app-release.apk
+```
+- AGP 8.3.2 / compileSdk 34 / minSdk 28 / targetSdk 34 / Java 17
+- 签名密钥 `keystore.jks`（口令 android，别名 eink，自用测试密钥，可自行替换）
+- `gradle.properties` 里的 `android.aapt2FromMavenOverride` 指向本机 aarch64 原生 aapt2，换机器请按需修改/删除
+
+## 代码结构
+```
+app/src/main/java/dev/zht/einkreader/
+  MainActivity.java    书架：扫描/列表/进度/管理移除/设置面板/字体导入
+  ReaderActivity.java  阅读：加载、排版、翻页、目录、设置、进度保存、按键
+  PageView.java        自绘阅读页（纯 Canvas，无动画）
+  Paginator.java       StaticLayout 排版分页 + 段首缩进 + 偏移映射
+  ChapterSplitter.java 章节/目录识别与兜底分节
+  TextLoader.java      编码识别与读取
+  EpubLoader.java      EPUB 解析（纯 Java，org.w3c.dom + ZipFile）
+  BookScanner.java     存储遍历 + MediaStore 扫描 .txt/.epub
+  ShelfStore.java      书架与进度持久化（SharedPreferences JSON）
+  SettingsPanel.java   设置面板 + 字体选择器（带预览）
+  Fonts.java           字体管理（系统通用/系统字体/已导入）
+  FontMeta.java        TTF/OTF/TTC name 表解析（选 SC 字面）
+  Slider.java          自绘黑白拖拽条
+  Prefs.java / Book.java / Ui.java / AppEnv.java
+```
+
+## 使用
+1. 安装 APK（包名 `dev.zht.einkreader`，应用名“墨水阅读”）
+2. 点右上角「扫描」→ 首次会请求存储权限，允许后扫描本机 TXT / EPUB
+3. 书架点书进入阅读；中间点一下呼出底部工具栏（目录 / 上一章 / 下一章 / 设置 / 书架）
+
+## 版本记录
+- v1.0.0 初版：书架扫描/进度/极简墨水屏 UI/目录切分/字体导入
+- v1.1.0 修复翻页“重复一行”（按 行高×每页行数 精确裁剪）；新增 EPUB；上下边距；字体体系
+- v1.2.0 字重、边距拆分、手动扫描、返回键拦截、系统字体中文名解析
+- v1.3.0 字体选择器预览、字重 0–100 拖拽条、四向边距（下边距可为负）
+- v1.4.0 去掉内置汉仪字体，APK 回到 ~90KB，仅保留系统字体 + 导入字体

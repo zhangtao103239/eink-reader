@@ -1,0 +1,573 @@
+package dev.zht.einkreader;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextPaint;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.ArrayAdapter;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** 阅读页：分页渲染、点击/音量键翻页、目录、设置、进度保存 */
+public final class ReaderActivity extends Activity implements PageView.Listener {
+    private static final int REQ_FONT = 3001;
+
+    private String path;
+    private String text;
+    private List<ChapterSplitter.Chapter> chapters = new ArrayList<>();
+    private int curChapter = 0;
+    private int curPage = 0;
+    private Paginator.PageLayout curLayout;
+    private TextPaint tp;
+    private Paint fp;
+    private int marginLpx = 12;
+    private int marginRpx = 12;
+    private int marginTopPx = 12;
+    private int marginBottomPx = 4;
+    private int footerHeight = 40;
+    private int lastW, lastH;
+    private int pendingOffset = 0;
+
+    private FrameLayout root;
+    private PageView pageView;
+    private TextView loading;
+    private LinearLayout toolbar;
+    private boolean toolbarVisible = false;
+    private LinearLayout tocOverlay;
+    private ListView tocList;
+    private SettingsPanel.Panel settingsPanel;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        Prefs.init(this);
+        ShelfStore.init(this);
+        path = getIntent() == null ? null : getIntent().getStringExtra("path");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        buildUi();
+        load();
+    }
+
+    // ---------------- UI 构建 ----------------
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+
+        pageView = new PageView(this);
+        pageView.setListener(this);
+        root.addView(pageView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        loading = Ui.text(this, "正在加载…", 18);
+        loading.setGravity(Gravity.CENTER);
+        loading.setBackgroundColor(Color.WHITE);
+        loading.setClickable(true);
+        root.addView(loading, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 底部工具栏（默认隐藏）
+        toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.VERTICAL);
+        toolbar.setBackgroundColor(Color.WHITE);
+        toolbar.addView(Ui.divider(this));
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
+        btns.addView(toolBtn("目录", new View.OnClickListener() {
+            @Override public void onClick(View v) { showToc(); }
+        }), Ui.weight1());
+        btns.addView(toolBtn("上一章", new View.OnClickListener() {
+            @Override public void onClick(View v) { openChapter(curChapter - 1, 0); }
+        }), Ui.weight1());
+        btns.addView(toolBtn("下一章", new View.OnClickListener() {
+            @Override public void onClick(View v) { openChapter(curChapter + 1, 0); }
+        }), Ui.weight1());
+        btns.addView(toolBtn("设置", new View.OnClickListener() {
+            @Override public void onClick(View v) { showSettings(); }
+        }), Ui.weight1());
+        btns.addView(toolBtn("书架", new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        }), Ui.weight1());
+        toolbar.addView(btns);
+        toolbar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.gravity = Gravity.BOTTOM;
+        root.addView(toolbar, tlp);
+
+        // 目录浮层
+        tocOverlay = new LinearLayout(this);
+        tocOverlay.setOrientation(LinearLayout.VERTICAL);
+        tocOverlay.setBackgroundColor(Color.WHITE);
+        tocOverlay.setClickable(true);
+        LinearLayout theader = new LinearLayout(this);
+        theader.setOrientation(LinearLayout.HORIZONTAL);
+        theader.setGravity(Gravity.CENTER_VERTICAL);
+        theader.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 6));
+        TextView tt = Ui.text(this, "目录", 22);
+        tt.setTypeface(Typeface.DEFAULT_BOLD);
+        theader.addView(tt, Ui.weight1());
+        theader.addView(Ui.btn(this, "关闭", new View.OnClickListener() {
+            @Override public void onClick(View v) { hideOverlays(); }
+        }));
+        tocOverlay.addView(theader);
+        tocOverlay.addView(Ui.divider(this));
+        tocList = new ListView(this);
+        tocList.setDivider(new ColorDrawable(Color.BLACK));
+        tocList.setDividerHeight(Math.max(1, Ui.dp(this, 1)));
+        tocList.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        tocList.setVerticalScrollBarEnabled(false);
+        tocList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        tocOverlay.addView(tocList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        tocOverlay.setVisibility(View.GONE);
+        root.addView(tocOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 设置浮层
+        settingsPanel = SettingsPanel.create(this, new SettingsPanel.Callback() {
+            @Override public void changed() {
+                if (text != null && curLayout != null) relayout(currentGlobalOffset());
+                else applyStyle();
+            }
+            @Override public void pickFont() { pickFontFile(); }
+        });
+        settingsPanel.view.setVisibility(View.GONE);
+        root.addView(settingsPanel.view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+    }
+
+    private TextView toolBtn(String s, View.OnClickListener l) {
+        TextView t = Ui.btn(this, s, l);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        t.setPadding(Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8));
+        return t;
+    }
+
+    // ---------------- 加载书籍 ----------------
+
+    private void load() {
+        if (path == null) {
+            showError("缺少文件路径");
+            return;
+        }
+        final File f = new File(path);
+        if (!f.isFile()) {
+            showError("文件不存在：\n" + path);
+            return;
+        }
+        loading.setVisibility(View.VISIBLE);
+        loading.setText("正在加载…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final String t;
+                    final List<ChapterSplitter.Chapter> chs;
+                    if (path.toLowerCase(Locale.ROOT).endsWith(".epub")) {
+                        EpubLoader.Content c = EpubLoader.load(f);
+                        t = c.text;
+                        chs = c.chapters;
+                    } else {
+                        t = TextLoader.load(f);
+                        chs = ChapterSplitter.split(t);
+                    }
+                    main.post(new Runnable() {
+                        @Override public void run() { onLoaded(t, chs); }
+                    });
+                } catch (final Throwable e) {
+                    final String m = (e.getMessage() == null || e.getMessage().isEmpty())
+                            ? e.getClass().getSimpleName() : e.getMessage();
+                    main.post(new Runnable() {
+                        @Override public void run() { showError("加载失败：" + m); }
+                    });
+                }
+            }
+        }, "load").start();
+    }
+
+    private void showError(String msg) {
+        loading.setVisibility(View.VISIBLE);
+        loading.setText(msg + "\n\n按返回键退出");
+        pageView.setVisibility(View.GONE);
+    }
+
+    private void onLoaded(String t, List<ChapterSplitter.Chapter> chs) {
+        if (isFinishing() || isDestroyed()) return;
+        text = t;
+        chapters = chs;
+        loading.setVisibility(View.GONE);
+        pageView.setVisibility(View.VISIBLE);
+        Book book = ShelfStore.find(path);
+        int offset = book == null ? 0 : Math.max(0, Math.min(book.offset, text.length()));
+        pendingOffset = offset;
+        applyStyle();
+        if (pageView.getWidth() > 0 && pageView.getHeight() > 0) {
+            relayout(offset);
+        }
+        ShelfStore.updateProgress(this, path, offset, text.length(), System.currentTimeMillis());
+    }
+
+    // ---------------- 排版 ----------------
+
+    private void applyStyle() {
+        int w = pageView.getWidth() > 0 ? pageView.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int h = pageView.getHeight() > 0 ? pageView.getHeight() : getResources().getDisplayMetrics().heightPixels;
+        lastW = w;
+        lastH = h;
+        marginLpx = Math.max(0, Ui.dp(this, Prefs.marginLeftDp()));
+        marginRpx = Math.max(0, Ui.dp(this, Prefs.marginRightDp()));
+        marginTopPx = Math.max(0, Ui.dp(this, Prefs.marginTopDp()));
+        marginBottomPx = Ui.dp(this, Prefs.marginBottomDp()); // 允许负值
+        tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        tp.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Prefs.fontSize(), getResources().getDisplayMetrics()));
+        tp.setTypeface(Fonts.typeface(this, Prefs.fontKey()));
+        tp.setColor(Prefs.invert() ? Color.WHITE : Color.BLACK);
+        int weight = Math.max(0, Math.min(100, Prefs.weight()));
+        if (weight > 0) {
+            // 用填充+描边连续控制粗细：0→常规，100→描边 5% 字号（外扩约 2.5%）
+            tp.setStyle(Paint.Style.FILL_AND_STROKE);
+            tp.setStrokeWidth(tp.getTextSize() * 0.05f * weight / 100f);
+            tp.setStrokeJoin(Paint.Join.ROUND);
+            tp.setStrokeCap(Paint.Cap.ROUND);
+        } else {
+            tp.setStyle(Paint.Style.FILL);
+            tp.setStrokeWidth(0f);
+        }
+        fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fp.setTextSize(Math.max(Ui.dp(this, 10), tp.getTextSize() * 0.5f));
+        fp.setTypeface(Typeface.DEFAULT);
+        fp.setColor(Prefs.invert() ? Color.WHITE : Color.BLACK);
+        footerHeight = Math.round(fp.getTextSize() * 1.6f);
+        pageView.setStyle(tp, fp, Prefs.invert(), marginLpx, marginRpx, marginTopPx, marginBottomPx, footerHeight);
+        applyKeepOn();
+    }
+
+    private void applyKeepOn() {
+        if (Prefs.keepOn()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void relayout(int offset) {
+        if (text == null || chapters.isEmpty()) return;
+        int w = pageView.getWidth(), h = pageView.getHeight();
+        if (w <= 0 || h <= 0) { pendingOffset = offset; applyStyle(); return; }
+        lastW = w;
+        lastH = h;
+        applyStyle();
+        int contentW = Math.max(60, w - marginLpx - marginRpx);
+        int contentTop = Math.max(0, marginTopPx);
+        int contentBottom = Math.min(h, h - marginBottomPx - footerHeight);
+        int contentH = contentBottom - contentTop;
+        if (contentW <= 0 || contentH <= 0) return;
+        int ci = chapterIndexFor(offset);
+        ChapterSplitter.Chapter ch = chapters.get(ci);
+        String raw = text.substring(ch.start, ch.end);
+        Paginator.PageLayout pl = Paginator.build(raw, tp, contentW, contentH, Prefs.indent(), Prefs.lineSpacing());
+        curChapter = ci;
+        curLayout = pl;
+        int local = Math.max(0, Math.min(offset - ch.start, ch.end - ch.start));
+        curPage = Paginator.pageForOffset(pl, local);
+        updatePage();
+        saveProgress();
+    }
+
+    private void openChapter(int idx, int desiredPage) {
+        if (text == null || chapters.isEmpty()) return;
+        if (idx < 0 || idx >= chapters.size()) {
+            toast(idx < 0 ? "已经是第一页" : "已经是最后一页");
+            return;
+        }
+        int w = lastW > 0 ? lastW : pageView.getWidth();
+        int h = lastH > 0 ? lastH : pageView.getHeight();
+        int contentW = Math.max(60, w - marginLpx - marginRpx);
+        int contentTop = Math.max(0, marginTopPx);
+        int contentBottom = Math.min(h, h - marginBottomPx - footerHeight);
+        int contentH = contentBottom - contentTop;
+        if (contentW <= 0 || contentH <= 0) return;
+        ChapterSplitter.Chapter ch = chapters.get(idx);
+        String raw = text.substring(ch.start, ch.end);
+        Paginator.PageLayout pl = Paginator.build(raw, tp, contentW, contentH, Prefs.indent(), Prefs.lineSpacing());
+        curChapter = idx;
+        curLayout = pl;
+        curPage = desiredPage < 0 ? pl.pageCount - 1 : Math.min(Math.max(0, desiredPage), pl.pageCount - 1);
+        updatePage();
+        saveProgress();
+    }
+
+    // ---------------- 翻页 ----------------
+
+    @Override public void onNext() {
+        if (curLayout == null) return;
+        if (curPage + 1 < curLayout.pageCount) {
+            curPage++;
+            updatePage();
+            saveProgress();
+        } else if (curChapter + 1 < chapters.size()) {
+            openChapter(curChapter + 1, 0);
+        } else {
+            toast("已经是最后一页");
+        }
+    }
+
+    @Override public void onPrev() {
+        if (curLayout == null) return;
+        if (curPage > 0) {
+            curPage--;
+            updatePage();
+            saveProgress();
+        } else if (curChapter > 0) {
+            openChapter(curChapter - 1, -1);
+        } else {
+            toast("已经是第一页");
+        }
+    }
+
+    @Override public void onMenu() {
+        if (tocOverlay.getVisibility() == View.VISIBLE || settingsPanel.view.getVisibility() == View.VISIBLE) {
+            hideOverlays();
+            return;
+        }
+        toolbarVisible = !toolbarVisible;
+        toolbar.setVisibility(toolbarVisible ? View.VISIBLE : View.GONE);
+    }
+
+    @Override public void onResize() {
+        if (text == null) return;
+        int g = curLayout == null ? pendingOffset : currentGlobalOffset();
+        relayout(g);
+    }
+
+    // ---------------- 状态与进度 ----------------
+
+    private int chapterIndexFor(int offset) {
+        int lo = 0, hi = chapters.size() - 1, ans = 0;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (chapters.get(mid).start <= offset) {
+                ans = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return ans;
+    }
+
+    private int currentGlobalOffset() {
+        if (curLayout == null || chapters.isEmpty() || text == null) return pendingOffset;
+        int chStart = chapters.get(curChapter).start;
+        int local = Paginator.startOffsetOfPage(curLayout, curPage);
+        int g = chStart + local;
+        return Math.max(0, Math.min(g, text.length()));
+    }
+
+    private void updatePage() {
+        if (curLayout == null || chapters.isEmpty() || text == null) return;
+        int g = currentGlobalOffset();
+        int pct = text.isEmpty() ? 0 : (int) ((long) g * 100 / text.length());
+        if (pct > 100) pct = 100;
+        String right = (curPage + 1) + "/" + curLayout.pageCount + "  " + pct + "%";
+        pageView.setContent(curLayout, curPage, chapters.get(curChapter).title, right);
+    }
+
+    private void saveProgress() {
+        if (text == null || curLayout == null) return;
+        ShelfStore.updateProgress(this, path, currentGlobalOffset(), text.length(), System.currentTimeMillis());
+    }
+
+    // ---------------- 目录 / 设置 / 字体 ----------------
+
+    private void showToc() {
+        toolbar.setVisibility(View.GONE);
+        toolbarVisible = false;
+        settingsPanel.view.setVisibility(View.GONE);
+        List<String> titles = new ArrayList<>(chapters.size());
+        for (int i = 0; i < chapters.size(); i++) titles.add((i + 1) + ". " + chapters.get(i).title);
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, titles) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(Color.BLACK);
+                tv.setBackgroundColor(Color.WHITE);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                tv.setPadding(Ui.dp(ReaderActivity.this, 16), Ui.dp(ReaderActivity.this, 12),
+                        Ui.dp(ReaderActivity.this, 16), Ui.dp(ReaderActivity.this, 12));
+                tv.setTypeface(position == curChapter ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                return tv;
+            }
+        };
+        tocList.setAdapter(ad);
+        tocList.post(new Runnable() {
+            @Override public void run() { tocList.setSelection(Math.max(0, curChapter - 2)); }
+        });
+        tocList.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                hideOverlays();
+                openChapter(position, 0);
+            }
+        });
+        tocOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void showSettings() {
+        toolbar.setVisibility(View.GONE);
+        toolbarVisible = false;
+        tocOverlay.setVisibility(View.GONE);
+        settingsPanel.refreshFont(this);
+        settingsPanel.hidePicker();
+        settingsPanel.view.setVisibility(View.VISIBLE);
+        settingsPanel.view.bringToFront();
+    }
+
+    private void hideOverlays() {
+        if (tocOverlay != null) tocOverlay.setVisibility(View.GONE);
+        if (settingsPanel != null) settingsPanel.view.setVisibility(View.GONE);
+    }
+
+    private void pickFontFile() {
+        Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("*/*");
+        try {
+            startActivityForResult(it, REQ_FONT);
+        } catch (Throwable t) {
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_FONT && res == RESULT_OK && data != null && data.getData() != null) {
+            final Uri uri = data.getData();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        final String p = Fonts.importFont(ReaderActivity.this, uri);
+                        main.post(new Runnable() {
+                            @Override public void run() {
+                                Prefs.setFontKey(p);
+                                settingsPanel.refreshFont(ReaderActivity.this);
+                                settingsPanel.onFontImported();
+                                if (text != null && curLayout != null) relayout(currentGlobalOffset());
+                                else applyStyle();
+                            }
+                        });
+                    } catch (final Throwable e) {
+                        main.post(new Runnable() {
+                            @Override public void run() {
+                                toast("字体导入失败：" + e.getClass().getSimpleName());
+                            }
+                        });
+                    }
+                }
+            }, "font").start();
+        }
+    }
+
+    // ---------------- 按键 / 生命周期 ----------------
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            onMenu();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_PAGE_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_SPACE) {
+            onNext();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            onPrev();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+            onMenu();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_PAGE_UP:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_ENTER:
+                return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override public void onBackPressed() {
+        // 返回键逐级退出浮层/工具栏，最后回到书架，不直接退出 App
+        if (settingsPanel != null && settingsPanel.isPickerVisible()) {
+            settingsPanel.hidePicker();
+            return;
+        }
+        if (tocOverlay != null && tocOverlay.getVisibility() == View.VISIBLE) {
+            tocOverlay.setVisibility(View.GONE);
+            return;
+        }
+        if (settingsPanel != null && settingsPanel.view.getVisibility() == View.VISIBLE) {
+            settingsPanel.view.setVisibility(View.GONE);
+            return;
+        }
+        if (toolbarVisible) {
+            toolbarVisible = false;
+            toolbar.setVisibility(View.GONE);
+            return;
+        }
+        finish();
+    }
+
+    @Override public void finish() {
+        super.finish();
+        overridePendingTransition(0, 0);
+    }
+
+    @Override protected void onPause() {
+        saveProgress();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        saveProgress();
+        super.onDestroy();
+    }
+
+    private void toast(String s) {
+        Toast.makeText(getApplicationContext(), s, Toast.LENGTH_SHORT).show();
+    }
+}

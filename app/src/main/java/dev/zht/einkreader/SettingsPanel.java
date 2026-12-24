@@ -1,0 +1,360 @@
+package dev.zht.einkreader;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.drawable.StateListDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+
+/** 共用设置面板（书架 / 阅读页），改动即时生效并持久化；字体选择器带中文预览 */
+final class SettingsPanel {
+    interface Callback {
+        void changed();
+        void pickFont();
+    }
+
+    private static final String PREVIEW_TEXT = "永字八法 中文阅读 天地玄黄 123";
+
+    static final class Panel {
+        Activity act;
+        Callback cb;
+        FrameLayout root;
+        View view;
+        TextView fontLabel;
+        View pickerView;
+
+        void refreshFont(Context c) {
+            if (fontLabel != null) fontLabel.setText("当前字体：" + Fonts.labelOf(c, Prefs.fontKey()));
+        }
+
+        void hidePicker() {
+            if (pickerView != null) pickerView.setVisibility(View.GONE);
+        }
+
+        boolean isPickerVisible() {
+            return pickerView != null && pickerView.getVisibility() == View.VISIBLE;
+        }
+
+        /** 导入字体完成后调用：若字体选择器开着则刷新 */
+        void onFontImported() {
+            if (pickerView != null && pickerView.getVisibility() == View.VISIBLE) showFontPicker();
+        }
+
+        void showFontPicker() {
+            if (root == null) return;
+            if (pickerView != null) root.removeView(pickerView);
+            ScrollView sv = new ScrollView(act);
+            sv.setBackgroundColor(Ui.WHITE);
+            sv.setClickable(true);
+            sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            sv.setVerticalScrollBarEnabled(false);
+            LinearLayout box = new LinearLayout(act);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pad = Ui.dp(act, 14);
+            box.setPadding(pad, pad, pad, pad);
+            sv.addView(box);
+
+            LinearLayout header = new LinearLayout(act);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title = Ui.text(act, "选择字体", 22);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            header.addView(title, Ui.weight1());
+            header.addView(Ui.btn(act, "关闭", new View.OnClickListener() {
+                @Override public void onClick(View v) { hidePicker(); }
+            }));
+            box.addView(header);
+            box.addView(Ui.divider(act));
+
+            final String current = Prefs.fontKey();
+            List<Fonts.Choice> choices = Fonts.choices(act);
+            for (int i = 0; i < choices.size(); i++) {
+                final Fonts.Choice ch = choices.get(i);
+                boolean sel = ch.key.equals(current);
+
+                LinearLayout item = new LinearLayout(act);
+                item.setOrientation(LinearLayout.VERTICAL);
+                item.setBackground(Ui.borderBg(act));
+                item.setClickable(true);
+                item.setFocusable(true);
+                int ip = Ui.dp(act, 10);
+                item.setPadding(ip, Ui.dp(act, 7), ip, Ui.dp(act, 8));
+
+                TextView name = Ui.text(act, (sel ? "● " : "○ ") + ch.label, 13);
+                name.setTextColor(Ui.inkColors());
+                name.setDuplicateParentStateEnabled(true);
+                name.setPadding(0, 0, 0, Ui.dp(act, 2));
+                item.addView(name);
+
+                TextView preview = Ui.text(act, PREVIEW_TEXT, 20);
+                preview.setTextColor(Ui.inkColors());
+                preview.setDuplicateParentStateEnabled(true);
+                preview.setPadding(0, 0, 0, 0);
+                try {
+                    Typeface tf = Fonts.typeface(act, ch.key);
+                    if (tf != null) preview.setTypeface(tf);
+                } catch (Throwable ignored) {
+                }
+                item.addView(preview);
+
+                item.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        Prefs.setFontKey(ch.key);
+                        refreshFont(act);
+                        cb.changed();
+                        hidePicker();
+                    }
+                });
+
+                LinearLayout.LayoutParams lp = Ui.matchWrap();
+                lp.setMargins(0, Ui.dp(act, 8), 0, 0);
+                box.addView(item, lp);
+            }
+
+            int padTop = Ui.dp(act, 14);
+            LinearLayout.LayoutParams ilp = Ui.matchWrap();
+            ilp.setMargins(0, padTop, 0, 0);
+            box.addView(Ui.btn(act, "导入本地字体文件（.ttf/.otf/.ttc）…", new View.OnClickListener() {
+                @Override public void onClick(View v) { cb.pickFont(); }
+            }), ilp);
+
+            pickerView = sv;
+            root.addView(sv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    private SettingsPanel() {}
+
+    static Panel create(final Activity a, final Callback cb) {
+        final Panel panel = new Panel();
+        panel.act = a;
+        panel.cb = cb;
+        panel.root = new FrameLayout(a);
+        panel.root.setBackgroundColor(Ui.WHITE);
+        panel.view = panel.root;
+
+        ScrollView sv = new ScrollView(a);
+        sv.setBackgroundColor(Ui.WHITE);
+        sv.setClickable(true);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setVerticalScrollBarEnabled(false);
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(a, 18);
+        box.setPadding(pad, pad, pad, pad);
+        sv.addView(box);
+        panel.root.addView(sv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView title = Ui.text(a, "阅读设置", 22);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(title);
+
+        // 字号
+        final TextView sizeVal = Ui.text(a, String.valueOf(Prefs.fontSize()), 16);
+        sizeVal.setGravity(Gravity.CENTER);
+        box.addView(stepper(a, "字号", sizeVal, -1, 12, 48, 2,
+                new IntSupplier() { @Override public int getAsInt() { return Prefs.fontSize(); } },
+                new IntConsumer() { @Override public void accept(int v) { Prefs.setFontSize(v); } },
+                cb));
+
+        // 行距
+        final TextView lsVal = Ui.text(a, String.format(Locale.US, "%.1f", Prefs.lineSpacing()), 16);
+        lsVal.setGravity(Gravity.CENTER);
+        box.addView(row(a, "行距", lsVal,
+                Ui.btn(a, "−", new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        Prefs.setLineSpacing(Math.max(1.0f, Math.round((Prefs.lineSpacing() - 0.1f) * 10) / 10f));
+                        lsVal.setText(String.format(Locale.US, "%.1f", Prefs.lineSpacing()));
+                        cb.changed();
+                    }
+                }),
+                Ui.btn(a, "+", new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        Prefs.setLineSpacing(Math.min(2.6f, Math.round((Prefs.lineSpacing() + 0.1f) * 10) / 10f));
+                        lsVal.setText(String.format(Locale.US, "%.1f", Prefs.lineSpacing()));
+                        cb.changed();
+                    }
+                })));
+
+        // 字重（拖拽条）
+        LinearLayout weightHeader = new LinearLayout(a);
+        weightHeader.setOrientation(LinearLayout.HORIZONTAL);
+        weightHeader.setGravity(Gravity.CENTER_VERTICAL);
+        weightHeader.setPadding(0, Ui.dp(a, 5), 0, 0);
+        weightHeader.addView(Ui.text(a, "字重（0–100）", 16), Ui.weight1());
+        final TextView weightVal = Ui.text(a, String.valueOf(Prefs.weight()), 16);
+        weightVal.setGravity(Gravity.END);
+        weightHeader.addView(weightVal);
+        box.addView(weightHeader);
+
+        final Slider weightSlider = new Slider(a);
+        weightSlider.setRange(0, 100);
+        weightSlider.setValue(Prefs.weight());
+        weightSlider.setListener(new Slider.Listener() {
+            @Override public void onLive(int value) {
+                weightVal.setText(String.valueOf(value));
+            }
+            @Override public void onCommit(int value) {
+                weightVal.setText(String.valueOf(value));
+                Prefs.setWeight(value);
+                cb.changed();
+            }
+        });
+        box.addView(weightSlider);
+
+        // 四边距
+        final TextView mlVal = Ui.text(a, String.valueOf(Prefs.marginLeftDp()), 16);
+        mlVal.setGravity(Gravity.CENTER);
+        box.addView(stepper(a, "左边距", mlVal, -1, 0, 64, 4,
+                new IntSupplier() { @Override public int getAsInt() { return Prefs.marginLeftDp(); } },
+                new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginLeftDp(v); } },
+                cb));
+
+        final TextView mrVal = Ui.text(a, String.valueOf(Prefs.marginRightDp()), 16);
+        mrVal.setGravity(Gravity.CENTER);
+        box.addView(stepper(a, "右边距", mrVal, -1, 0, 64, 4,
+                new IntSupplier() { @Override public int getAsInt() { return Prefs.marginRightDp(); } },
+                new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginRightDp(v); } },
+                cb));
+
+        final TextView mtVal = Ui.text(a, String.valueOf(Prefs.marginTopDp()), 16);
+        mtVal.setGravity(Gravity.CENTER);
+        box.addView(stepper(a, "上边距", mtVal, -1, 0, 80, 4,
+                new IntSupplier() { @Override public int getAsInt() { return Prefs.marginTopDp(); } },
+                new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginTopDp(v); } },
+                cb));
+
+        final TextView mbVal = Ui.text(a, String.valueOf(Prefs.marginBottomDp()), 16);
+        mbVal.setGravity(Gravity.CENTER);
+        box.addView(stepper(a, "下边距（可为负）", mbVal, -1, -80, 64, 4,
+                new IntSupplier() { @Override public int getAsInt() { return Prefs.marginBottomDp(); } },
+                new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginBottomDp(v); } },
+                cb));
+
+        // 开关项
+        final TextView[] toggle = new TextView[3];
+        toggle[0] = Ui.btn(a, indentLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setIndent(!Prefs.indent());
+                toggle[0].setText(indentLabel());
+                cb.changed();
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[0]);
+
+        toggle[1] = Ui.btn(a, invertLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setInvert(!Prefs.invert());
+                toggle[1].setText(invertLabel());
+                cb.changed();
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[1]);
+
+        toggle[2] = Ui.btn(a, keepLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setKeepOn(!Prefs.keepOn());
+                toggle[2].setText(keepLabel());
+                cb.changed();
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[2]);
+
+        // 字体
+        box.addView(gap(a, 14));
+        final TextView fontLabel = Ui.text(a, "当前字体：" + Fonts.labelOf(a, Prefs.fontKey()), 15);
+        panel.fontLabel = fontLabel;
+        box.addView(fontLabel);
+
+        LinearLayout frow1 = new LinearLayout(a);
+        frow1.setOrientation(LinearLayout.HORIZONTAL);
+        frow1.setPadding(0, Ui.dp(a, 6), 0, 0);
+        frow1.addView(Ui.btn(a, "选择字体…", new View.OnClickListener() {
+            @Override public void onClick(View v) { panel.showFontPicker(); }
+        }), Ui.weight1());
+        frow1.addView(Ui.btn(a, "导入字体文件…", new View.OnClickListener() {
+            @Override public void onClick(View v) { cb.pickFont(); }
+        }), Ui.weight1());
+        box.addView(frow1);
+
+        box.addView(gap(a, 6));
+        box.addView(Ui.btn(a, "恢复默认字体（系统衬线）", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setFontKey(Fonts.DEFAULT);
+                panel.refreshFont(a);
+                cb.changed();
+            }
+        }));
+
+        box.addView(gap(a, 18));
+        box.addView(Ui.btn(a, "关闭", new View.OnClickListener() {
+            @Override public void onClick(View v) { panel.root.setVisibility(View.GONE); }
+        }));
+
+        return panel;
+    }
+
+    /** 带 −/+ 的数值项通用实现：get/set + 范围 + 步长，显示值通过 label 传入 */
+    private static LinearLayout stepper(Activity a, String label, TextView valueView,
+                                        int unused, final int min, final int max, final int step,
+                                        final IntSupplier get, final IntConsumer set, final Callback cb) {
+        valueView.setGravity(Gravity.CENTER);
+        return row(a, label, valueView,
+                Ui.btn(a, "−", new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        int nv = Math.max(min, get.getAsInt() - step);
+                        set.accept(nv);
+                        valueView.setText(String.valueOf(nv));
+                        cb.changed();
+                    }
+                }),
+                Ui.btn(a, "+", new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        int nv = Math.min(max, get.getAsInt() + step);
+                        set.accept(nv);
+                        valueView.setText(String.valueOf(nv));
+                        cb.changed();
+                    }
+                }));
+    }
+
+    private static String indentLabel() { return "段首缩进两格：" + (Prefs.indent() ? "开" : "关"); }
+    private static String invertLabel() { return "夜间反色（黑底白字）：" + (Prefs.invert() ? "开" : "关"); }
+    private static String keepLabel() { return "阅读时保持常亮：" + (Prefs.keepOn() ? "开" : "关"); }
+
+    private static View gap(Activity a, int dp) {
+        View v = new View(a);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, dp)));
+        return v;
+    }
+
+    private static LinearLayout row(Activity a, String label, View value, View minus, View plus) {
+        LinearLayout r = new LinearLayout(a);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, Ui.dp(a, 5), 0, Ui.dp(a, 5));
+        TextView lab = Ui.text(a, label, 16);
+        r.addView(lab, Ui.weight1());
+        r.addView(minus);
+        value.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a, 60), ViewGroup.LayoutParams.WRAP_CONTENT));
+        r.addView(value);
+        r.addView(plus);
+        return r;
+    }
+}
