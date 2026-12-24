@@ -218,34 +218,34 @@ final class SettingsPanel {
         // 四边距
         final TextView mlVal = Ui.text(a, String.valueOf(Prefs.marginLeftDp()), 16);
         mlVal.setGravity(Gravity.CENTER);
-        box.addView(stepper(a, "左边距", mlVal, -1, 0, 64, 4,
+        box.addView(stepper(a, "左边距", mlVal, -1, 0, 64, 1,
                 new IntSupplier() { @Override public int getAsInt() { return Prefs.marginLeftDp(); } },
                 new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginLeftDp(v); } },
                 cb));
 
         final TextView mrVal = Ui.text(a, String.valueOf(Prefs.marginRightDp()), 16);
         mrVal.setGravity(Gravity.CENTER);
-        box.addView(stepper(a, "右边距", mrVal, -1, 0, 64, 4,
+        box.addView(stepper(a, "右边距", mrVal, -1, 0, 64, 1,
                 new IntSupplier() { @Override public int getAsInt() { return Prefs.marginRightDp(); } },
                 new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginRightDp(v); } },
                 cb));
 
         final TextView mtVal = Ui.text(a, String.valueOf(Prefs.marginTopDp()), 16);
         mtVal.setGravity(Gravity.CENTER);
-        box.addView(stepper(a, "上边距", mtVal, -1, 0, 80, 4,
+        box.addView(stepper(a, "上边距", mtVal, -1, 0, 80, 1,
                 new IntSupplier() { @Override public int getAsInt() { return Prefs.marginTopDp(); } },
                 new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginTopDp(v); } },
                 cb));
 
         final TextView mbVal = Ui.text(a, String.valueOf(Prefs.marginBottomDp()), 16);
         mbVal.setGravity(Gravity.CENTER);
-        box.addView(stepper(a, "下边距（可为负）", mbVal, -1, -80, 64, 4,
+        box.addView(stepper(a, "下边距（可为负）", mbVal, -1, -80, 64, 1,
                 new IntSupplier() { @Override public int getAsInt() { return Prefs.marginBottomDp(); } },
                 new IntConsumer() { @Override public void accept(int v) { Prefs.setMarginBottomDp(v); } },
                 cb));
 
         // 开关项
-        final TextView[] toggle = new TextView[3];
+        final TextView[] toggle = new TextView[6];
         toggle[0] = Ui.btn(a, indentLabel(), new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Prefs.setIndent(!Prefs.indent());
@@ -275,6 +275,34 @@ final class SettingsPanel {
         });
         box.addView(gap(a, 6));
         box.addView(toggle[2]);
+
+        toggle[3] = Ui.btn(a, tapBothLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setTapBothNext(!Prefs.tapBothNext());
+                toggle[3].setText(tapBothLabel());
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[3]);
+
+        toggle[4] = Ui.btn(a, swipeBothLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setSwipeBothNext(!Prefs.swipeBothNext());
+                toggle[4].setText(swipeBothLabel());
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[4]);
+
+        toggle[5] = Ui.btn(a, fullscreenLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setFullscreen(!Prefs.fullscreen());
+                toggle[5].setText(fullscreenLabel());
+                if (a instanceof ReaderActivity) ((ReaderActivity) a).applyFullscreen();
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[5]);
 
         // 字体
         box.addView(gap(a, 14));
@@ -337,6 +365,9 @@ final class SettingsPanel {
     private static String indentLabel() { return "段首缩进两格：" + (Prefs.indent() ? "开" : "关"); }
     private static String invertLabel() { return "夜间反色（黑底白字）：" + (Prefs.invert() ? "开" : "关"); }
     private static String keepLabel() { return "阅读时保持常亮：" + (Prefs.keepOn() ? "开" : "关"); }
+    private static String tapBothLabel() { return "左右点击都到下一页：" + (Prefs.tapBothNext() ? "开" : "关"); }
+    private static String swipeBothLabel() { return "左滑右滑都到下一页：" + (Prefs.swipeBothNext() ? "开" : "关"); }
+    private static String fullscreenLabel() { return "沉浸式全屏（隐藏系统栏）：" + (Prefs.fullscreen() ? "开" : "关"); }
 
     private static View gap(Activity a, int dp) {
         View v = new View(a);

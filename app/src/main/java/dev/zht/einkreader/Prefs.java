@@ -9,7 +9,15 @@ final class Prefs {
     private Prefs() {}
 
     static void init(Context c) {
-        if (sp == null) sp = c.getApplicationContext().getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (sp == null) {
+            sp = c.getApplicationContext().getSharedPreferences("settings", Context.MODE_PRIVATE);
+            // 一次性迁移：新版页脚留白已收紧（默认 0 即等于旧版约 -8），旧的负下边距自动补偿
+            if (!sp.getBoolean("bottomMarginV2", false)) {
+                int old = sp.getInt("marginBottomDp", 0);
+                int nv = Math.min(0, old + 8);
+                sp.edit().putInt("marginBottomDp", nv).putBoolean("bottomMarginV2", true).apply();
+            }
+        }
     }
 
     static int fontSize() { return sp.getInt("fontSize", 24); }
@@ -32,7 +40,7 @@ final class Prefs {
     static void setMarginTopDp(int v) { sp.edit().putInt("marginTopDp", v).apply(); }
 
     /** 下边距允许为负，用于压掉页脚下方多余空白 */
-    static int marginBottomDp() { return sp.getInt("marginBottomDp", 4); }
+    static int marginBottomDp() { return sp.getInt("marginBottomDp", 0); }
     static void setMarginBottomDp(int v) { sp.edit().putInt("marginBottomDp", v).apply(); }
 
     static boolean indent() { return sp.getBoolean("indent", true); }
@@ -46,4 +54,16 @@ final class Prefs {
 
     static String fontKey() { return sp.getString("fontKey", Fonts.DEFAULT); }
     static void setFontKey(String v) { sp.edit().putString("fontKey", v).apply(); }
+
+    /** 沉浸式全屏（隐藏状态栏/导航栏） */
+    static boolean fullscreen() { return sp.getBoolean("fullscreen", true); }
+    static void setFullscreen(boolean v) { sp.edit().putBoolean("fullscreen", v).apply(); }
+
+    /** 点击屏幕左右两侧都翻到下一页（中间仍是工具栏） */
+    static boolean tapBothNext() { return sp.getBoolean("tapBothNext", false); }
+    static void setTapBothNext(boolean v) { sp.edit().putBoolean("tapBothNext", v).apply(); }
+
+    /** 左滑右滑都翻到下一页 */
+    static boolean swipeBothNext() { return sp.getBoolean("swipeBothNext", false); }
+    static void setSwipeBothNext(boolean v) { sp.edit().putBoolean("swipeBothNext", v).apply(); }
 }

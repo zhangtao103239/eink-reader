@@ -23,6 +23,7 @@ final class PageView extends View {
     private Paginator.PageLayout layout;
     private int page;
     private boolean invert;
+    private int swipeThreshold;
     private TextPaint textPaint;
     private Paint footerPaint;
     private int marginL = 12, marginR = 12, marginTop = 12, marginBottom = 4, footerHeight = 40;
@@ -30,7 +31,7 @@ final class PageView extends View {
     private String footerRight = "";
 
     private final int slop;
-    private float downX, downY;
+    private float downX, downY, lastX, lastY;
     private boolean moved, longFired;
     private final Runnable longPress = new Runnable() {
         @Override public void run() {
@@ -44,10 +45,15 @@ final class PageView extends View {
     PageView(Context c) {
         super(c);
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
+        swipeThreshold = Math.max(dp(c, 44), Math.round(c.getResources().getDisplayMetrics().widthPixels * 0.08f));
         setBackgroundColor(Color.WHITE);
     }
 
     void setListener(Listener l) { listener = l; }
+
+    private static int dp(Context c, float v) {
+        return Math.round(v * c.getResources().getDisplayMetrics().density);
+    }
 
     void setStyle(TextPaint tp, Paint fp, boolean inv, int marginLpx, int marginRpx, int marginTopPx, int marginBottomPx, int footerH) {
         textPaint = tp;
@@ -89,7 +95,7 @@ final class PageView extends View {
         if (footerPaint != null) {
             Paint fp = footerPaint;
             fp.setColor(invert ? Color.WHITE : Color.BLACK);
-            float baseY = (h - marginBottom) - footerHeight / 2f + fp.getTextSize() * 0.32f;
+            float baseY = h - marginBottom - fp.getTextSize() * 0.22f;
             TextPaint tp2 = new TextPaint(fp);
             CharSequence left = TextUtils.ellipsize(chapterTitle, tp2, Math.max(10, contentW * 0.6f), TextUtils.TruncateAt.END);
             c.drawText(left.toString(), marginL, baseY, fp);
@@ -101,8 +107,8 @@ final class PageView extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            downX = e.getX();
-            downY = e.getY();
+            downX = lastX = e.getX();
+            downY = lastY = e.getY();
             moved = false;
             longFired = false;
             removeCallbacks(longPress);
@@ -110,7 +116,9 @@ final class PageView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
-            if (Math.abs(e.getX() - downX) > slop || Math.abs(e.getY() - downY) > slop) {
+            lastX = e.getX();
+            lastY = e.getY();
+            if (Math.abs(lastX - downX) > slop || Math.abs(lastY - downY) > slop) {
                 moved = true;
                 removeCallbacks(longPress);
             }
@@ -118,11 +126,23 @@ final class PageView extends View {
         }
         if (action == MotionEvent.ACTION_UP) {
             removeCallbacks(longPress);
-            if (!longFired && !moved && listener != null) {
-                float x = e.getX();
+            if (longFired || listener == null) return true;
+            float dx = lastX - downX;
+            float dy = lastY - downY;
+            // 水平滑动翻页：左滑 → 下一页，右滑 → 上一页；若开启“左右滑动都下一页”则任意方向都下一页
+            if (Math.abs(dx) >= swipeThreshold && Math.abs(dx) > Math.abs(dy)) {
+                if (Prefs.swipeBothNext()) listener.onNext();
+                else if (dx < 0) listener.onNext();
+                else listener.onPrev();
+                return true;
+            }
+            if (!moved) {
+                float x = lastX;
                 int w = getWidth();
-                if (x < w * 0.3f) listener.onPrev();
-                else if (x > w * 0.7f) listener.onNext();
+                if (x < w * 0.3f) {
+                    if (Prefs.tapBothNext()) listener.onNext();
+                    else listener.onPrev();
+                } else if (x > w * 0.7f) listener.onNext();
                 else listener.onMenu();
             }
             return true;

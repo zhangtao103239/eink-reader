@@ -57,6 +57,8 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private LinearLayout tocOverlay;
     private ListView tocList;
     private SettingsPanel.Panel settingsPanel;
+    private long lastVolumeDownTime = 0L;
+    private static final long VOLUME_DEBOUNCE_MS = 350L;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override protected void onCreate(Bundle b) {
@@ -66,6 +68,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         path = getIntent() == null ? null : getIntent().getStringExtra("path");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         buildUi();
+        applyFullscreen();
         load();
     }
 
@@ -207,6 +210,25 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
                 }
             }
         }, "load").start();
+    }
+
+    void applyFullscreen() {
+        View decor = getWindow().getDecorView();
+        if (Prefs.fullscreen()) {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        } else {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyFullscreen();
     }
 
     private void showError(String msg) {
@@ -494,13 +516,23 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             onMenu();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+        // 音量键：不受“左右都下一页”等特殊设置影响，且防误触（极短时间多次只翻一次）
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event.getRepeatCount() > 0) return true;
+            long now = System.currentTimeMillis();
+            if (now - lastVolumeDownTime < VOLUME_DEBOUNCE_MS) return true;
+            lastVolumeDownTime = now;
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) onNext();
+            else onPrev();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
                 || keyCode == KeyEvent.KEYCODE_PAGE_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                 || keyCode == KeyEvent.KEYCODE_SPACE) {
             onNext();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
                 || keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
             onPrev();
             return true;
