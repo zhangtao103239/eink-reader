@@ -66,4 +66,12 @@ final class Prefs {
     /** 左滑右滑都翻到下一页 */
     static boolean swipeBothNext() { return sp.getBoolean("swipeBothNext", false); }
     static void setSwipeBothNext(boolean v) { sp.edit().putBoolean("swipeBothNext", v).apply(); }
+
+    /** 书架排序：0 最近阅读 / 1 标题 / 2 大小 / 3 文件时间 */
+    static int shelfSort() { return sp.getInt("shelfSort", 0); }
+    static void setShelfSort(int v) { sp.edit().putInt("shelfSort", v).apply(); }
+
+    /** 书架分组：0 不分组 / 1 按文件夹 / 2 按阅读状态 / 3 按格式 */
+    static int shelfGroup() { return sp.getInt("shelfGroup", 0); }
+    static void setShelfGroup(int v) { sp.edit().putInt("shelfGroup", v).apply(); }
 }
