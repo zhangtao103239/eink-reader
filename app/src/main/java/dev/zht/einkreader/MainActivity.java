@@ -7,7 +7,10 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -28,6 +31,7 @@ import java.util.Locale;
 public final class MainActivity extends Activity {
     private static final int REQ_PERM = 2001;
     private static final int REQ_FONT = 2002;
+    private static final int REQ_ALL_FILES = 2003;
 
     private FrameLayout root;
     private LinearLayout listBox;
@@ -49,14 +53,39 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        int merged = SyncStore.importFromFile(getApplicationContext());
         render();
+        if (merged > 0) toast("已从同步文件合并 " + merged + " 本书的进度");
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        SyncStore.export(getApplicationContext());
     }
 
     private boolean hasStoragePerm() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Android 11+：TXT/EPUB 不在 MediaStore 里，需要「所有文件访问权限」才能遍历 /sdcard
+            return Environment.isExternalStorageManager();
+        }
         return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void requestStorage() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent it = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                it.setData(Uri.parse("package:" + getPackageName()));
+                startActivityForResult(it, REQ_ALL_FILES);
+            } catch (Throwable t) {
+                try {
+                    startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQ_ALL_FILES);
+                } catch (Throwable t2) {
+                    toast("无法打开权限设置，请手动到系统设置中给本应用开启“所有文件访问权限”");
+                }
+            }
+            return;
+        }
         requestPermissions(new String[]{
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -149,7 +178,8 @@ public final class MainActivity extends Activity {
         StringBuilder info = new StringBuilder("共 ").append(bs.size()).append(" 本");
         if (scanning) info.append("  ·  正在扫描存储…");
         if (manageMode) info.append("  ·  管理模式：点右侧“移除”（移除后不再自动加入）");
-        if (!hasStoragePerm()) info.append("  ·  未授权存储，点「扫描」授权");
+        if (!hasStoragePerm()) info.append(Build.VERSION.SDK_INT >= 30
+                ? "  ·  未授权“所有文件访问”，点「扫描」去授权" : "  ·  未授权存储，点「扫描」授权");
         else if (bs.isEmpty() && !scanning) info.append("  ·  点右上角「扫描」查找本机 TXT / EPUB");
         else info.append("  ·  手动扫描：点右上角「扫描」");
         infoView.setText(info.toString());
@@ -243,6 +273,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_ALL_FILES) {
+            if (hasStoragePerm()) startScan();
+            else {
+                render();
+                toast("未授予“所有文件访问权限”，无法扫描 /sdcard 下的 TXT/EPUB");
+            }
+            return;
+        }
         if (req == REQ_FONT && res == RESULT_OK && data != null && data.getData() != null) {
             final Uri uri = data.getData();
             new Thread(new Runnable() {

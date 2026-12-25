@@ -3,6 +3,8 @@ package dev.zht.einkreader;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.io.File;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -91,10 +93,118 @@ final class ShelfStore {
         return new ArrayList<>(BOOKS);
     }
 
+    static synchronized int count() { return BOOKS.size(); }
+
+    /** 导出全部书架条目（含进度） */
+    static synchronized JSONArray exportJson() throws Exception {
+        JSONArray arr = new JSONArray();
+        for (Book b : BOOKS) {
+            JSONObject o = new JSONObject();
+            o.put("path", b.path);
+            o.put("title", b.title);
+            o.put("name", b.name);
+            o.put("size", b.size);
+            o.put("mtime", b.mtime);
+            o.put("offset", b.offset);
+            o.put("chars", b.chars);
+            o.put("lastRead", b.lastRead);
+            arr.put(o);
+        }
+        return arr;
+    }
+
+    /** 合并远端书架与进度：同一本书取 lastRead 较新的一方；本地没有且文件存在的书加入书架。
+     *  返回新增或进度被更新的数量。 */
+    static synchronized int mergeJson(Context c, JSONArray arr) {
+        init(c);
+        int changed = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String rPath = o.optString("path");
+            String rTitle = o.optString("title");
+            String rName = o.optString("name");
+            long rSize = o.optLong("size");
+            long rMtime = o.optLong("mtime");
+            int rOffset = o.optInt("offset");
+            int rChars = o.optInt("chars");
+            long rLastRead = o.optLong("lastRead");
+            if (rPath == null || rPath.isEmpty()) continue;
+
+            Book local = find(rPath);
+            if (local == null) {
+                // 路径不同但同书：按 标题+大小 匹配（两边文件放的位置可能不同）
+                for (Book b : BOOKS) {
+                    if (b.size == rSize && rSize > 0 && b.title != null && b.title.equals(rTitle)) {
+                        local = b;
+                        break;
+                    }
+                }
+            }
+            if (local != null) {
+                boolean upd = false;
+                if (rLastRead > local.lastRead) {
+                    boolean sameShape = local.chars == 0 || rChars == 0 || local.chars == rChars;
+                    if (sameShape) {
+                        local.offset = Math.max(0, Math.min(rOffset, rChars > 0 ? rChars : rOffset));
+                        local.chars = rChars > 0 ? rChars : local.chars;
+                    } else {
+                        // 总字数不同（文件被替换过）：按百分比折算
+                        int pct = Math.max(0, Math.min(100, local.chars > 0 ? rOffset * 100 / rChars : 0));
+                        local.offset = local.chars > 0 ? local.chars * pct / 100 : rOffset;
+                    }
+                    local.lastRead = rLastRead;
+                    upd = true;
+                }
+                if (!rPath.equals(local.path) && new File(rPath).isFile()) {
+                    local.path = rPath;
+                    upd = true;
+                }
+                if (upd) changed++;
+            } else if (new File(rPath).isFile()) {
+                Book nb = new Book(rPath, rTitle.isEmpty() ? BookScanner.titleOf(rName) : rTitle, rName, rSize, rMtime);
+                nb.offset = Math.max(0, rOffset);
+                nb.chars = Math.max(0, rChars);
+                nb.lastRead = rLastRead;
+                BOOKS.add(nb);
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            sort();
+            save();
+        }
+        return changed;
+    }
+
     static synchronized Book find(String path) {
         if (path == null) return null;
         for (Book b : BOOKS) if (path.equals(b.path)) return b;
         return null;
+    }
+
+    /** 同步文件落盘后加入/更新书架条目（含进度） */
+    static synchronized void upsertBook(Context c, String path, String title, String name,
+                                         long size, long mtime, int offset, int chars, long lastRead) {
+        init(c);
+        Book b = find(path);
+        if (b == null) {
+            b = new Book(path, title == null || title.isEmpty() ? BookScanner.titleOf(name == null ? path : name) : title,
+                    name == null ? new File(path).getName() : name, size, mtime);
+            BOOKS.add(b);
+        } else {
+            if (title != null && !title.isEmpty()) b.title = title;
+            if (name != null && !name.isEmpty()) b.name = name;
+            b.size = size;
+            b.mtime = mtime;
+        }
+        if (lastRead >= b.lastRead) {
+            b.offset = Math.max(0, offset);
+            b.chars = Math.max(0, chars);
+            b.lastRead = lastRead;
+        }
+        sort();
+        save();
     }
 
     static synchronized void mergeScanned(Context c, List<Book> scanned) {

@@ -591,11 +591,13 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     @Override protected void onPause() {
         saveProgress();
+        SyncStore.export(getApplicationContext());
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         saveProgress();
+        SyncStore.export(getApplicationContext());
         super.onDestroy();
     }
 

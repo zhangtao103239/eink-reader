@@ -1,6 +1,7 @@
 package dev.zht.einkreader;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.StateListDrawable;
@@ -11,6 +12,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.List;
 import java.util.Locale;
@@ -330,6 +332,109 @@ final class SettingsPanel {
             }
         }));
 
+        box.addView(gap(a, 16));
+        TextView syncTitle = Ui.text(a, "书架/进度同步（两台手机）", 16);
+        syncTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(syncTitle);
+        TextView syncTip = Ui.text(a, "同步文件：" + SyncStore.displayPath(a)
+                + "\n用 Syncthing / 网盘同步等工具把该文件（和书架目录）在两台手机间同步即可；也可手动点下面按钮导入导出。", 12);
+        box.addView(syncTip);
+        LinearLayout srow = new LinearLayout(a);
+        srow.setOrientation(LinearLayout.HORIZONTAL);
+        srow.setPadding(0, Ui.dp(a, 6), 0, 0);
+        srow.addView(Ui.btn(a, "导出进度", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final int n = SyncStore.export(a.getApplicationContext());
+                Toast.makeText(a.getApplicationContext(),
+                        n >= 0 ? ("已导出 " + n + " 本到 " + SyncStore.displayPath(a)) : "导出失败（无存储权限？）",
+                        Toast.LENGTH_LONG).show();
+            }
+        }), Ui.weight1());
+        srow.addView(Ui.btn(a, "导入合并", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int n = SyncStore.importFromFile(a.getApplicationContext());
+                Toast.makeText(a.getApplicationContext(),
+                        n >= 0 ? ("已合并 " + n + " 本的进度") : "没有找到可导入的同步文件",
+                        Toast.LENGTH_LONG).show();
+                if (n > 0) cb.changed();
+            }
+        }), Ui.weight1());
+        box.addView(srow);
+
+        // 局域网同步
+        box.addView(gap(a, 16));
+        TextView lanTitle = Ui.text(a, "局域网同步（同一 Wi-Fi）", 16);
+        lanTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(lanTitle);
+        final TextView lanStatus = Ui.text(a, lanStatusText(), 12);
+        box.addView(lanStatus);
+        LinearLayout lrow = new LinearLayout(a);
+        lrow.setOrientation(LinearLayout.HORIZONTAL);
+        lrow.setPadding(0, Ui.dp(a, 6), 0, 0);
+        final TextView[] shareBtn = new TextView[1];
+        shareBtn[0] = Ui.btn(a, LanSync.isRunning() ? "关闭共享" : "开启共享", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (LanSync.isRunning()) {
+                    LanSync.stop();
+                } else {
+                    String addr = LanSync.start(a.getApplicationContext());
+                    if (addr == null) {
+                        Toast.makeText(a.getApplicationContext(), "开启共享失败（端口被占用？）", Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(a.getApplicationContext(), "已开启共享：" + addr + "（保持此页面或 App 在前台）", Toast.LENGTH_LONG).show();
+                    }
+                }
+                shareBtn[0].setText(LanSync.isRunning() ? "关闭共享" : "开启共享");
+                lanStatus.setText(lanStatusText());
+            }
+        });
+        lrow.addView(shareBtn[0], Ui.weight1());
+        lrow.addView(Ui.btn(a, "发现设备并同步…", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                lanStatus.setText("正在局域网内发现设备…");
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        final List<LanSync.Device> devs = LanSync.discover(2200);
+                        a.runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                lanStatus.setText(lanStatusText());
+                                if (devs.isEmpty()) {
+                                    Toast.makeText(a.getApplicationContext(),
+                                            "未发现设备：确认两台手机连同一 Wi-Fi、对方点了「开启共享」，且路由器未开 AP 隔离",
+                                            Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                String[] names = new String[devs.size()];
+                                for (int i = 0; i < devs.size(); i++) names[i] = devs.get(i).toString();
+                                new AlertDialog.Builder(a)
+                                        .setTitle("选择要同步的设备")
+                                        .setItems(names, new android.content.DialogInterface.OnClickListener() {
+                                            @Override public void onClick(android.content.DialogInterface d, int which) {
+                                                final LanSync.Device dev = devs.get(which);
+                                                Toast.makeText(a.getApplicationContext(), "正在与 " + dev.name + " 同步…", Toast.LENGTH_SHORT).show();
+                                                new Thread(new Runnable() {
+                                                    @Override public void run() {
+                                                        final LanSync.SyncResult r = LanSync.syncWith(a.getApplicationContext(), dev);
+                                                        a.runOnUiThread(new Runnable() {
+                                                            @Override public void run() {
+                                                                Toast.makeText(a.getApplicationContext(), r.message, Toast.LENGTH_LONG).show();
+                                                                if (r.ok) cb.changed();
+                                                            }
+                                                        });
+                                                    }
+                                                }, "LanSync-Sync").start();
+                                            }
+                                        })
+                                        .setNegativeButton("取消", null)
+                                        .show();
+                            }
+                        });
+                    }
+                }, "LanSync-Discover").start();
+            }
+        }), Ui.weight1());
+        box.addView(lrow);
+
         box.addView(gap(a, 18));
         box.addView(Ui.btn(a, "关闭", new View.OnClickListener() {
             @Override public void onClick(View v) { panel.root.setVisibility(View.GONE); }
@@ -360,6 +465,14 @@ final class SettingsPanel {
                         cb.changed();
                     }
                 }));
+    }
+
+    private static String lanStatusText() {
+        if (LanSync.isRunning()) {
+            return "本机共享中：" + LanSync.localIp() + ":" + LanSync.activePort()
+                    + "（实际端口以开启时提示为准；需与对方处于同一 Wi-Fi）";
+        }
+        return "未开启共享。两台手机连同一 Wi-Fi：A 点「开启共享」，B 点「发现设备并同步…」即可双向合并进度并互传缺失书籍（无需电脑/服务器）。";
     }
 
     private static String indentLabel() { return "段首缩进两格：" + (Prefs.indent() ? "开" : "关"); }

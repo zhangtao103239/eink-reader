@@ -67,3 +67,16 @@ app/src/main/java/dev/zht/einkreader/
   支持「第X张」错别字（仅当章号与前后连续时采纳）、支持「第X话」「正文 第X章」、
   【第X章】/（第X章）括号形式、Chapter1 无空格；带逗号且章号突然倒退的行判为正文；
   修复中文数字解析（零/〇 映射错位）。
+- v1.5.2 修复 Android 11+（含红米 Android 15）扫描无权限：增加 MANAGE_EXTERNAL_STORAGE
+  声明，点「扫描」时引导到系统“所有文件访问权限”页面，返回后自动扫描；
+  Android 10 及以下仍走 READ_EXTERNAL_STORAGE 动态权限。
+- v1.6.0 双机同步：新增 SyncStore.java，书架+阅读进度可导出到
+  `/sdcard/Download/墨水阅读/progress.json`，启动/返回书架/阅读退出时自动导出与合并
+  （同一本书取 lastRead 较新的一方；路径不同时按 标题+大小 匹配）；
+  设置面板新增「导出进度 / 导入合并」按钮。书籍文件本身靠文件夹同步（Syncthing 等）或手动拷贝。
+
+## v1.6.0（2026-12-25）
+- 双机同步：
+  - 同步文件：`/sdcard/Download/墨水阅读/progress.json`（书架+进度），启动/回书架/退出阅读时自动导出与合并（同一本书取 lastRead 较新一方；路径不同时按 标题+大小 匹配）；设置面板提供「导出进度 / 导入合并」。
+  - 局域网同步（同一 Wi-Fi，无需电脑/服务器）：设置里 A 机点「开启共享」（临时 HTTP 45872 + UDP 广播发现 45871），B 机点「发现设备并同步…」选择设备 → 双向合并进度并互传缺失 TXT/EPUB（`POST /sync`、`GET/POST /book`、`GET/POST /progress`、`GET /ping`）。新增权限 INTERNET/ACCESS_NETWORK_STATE/ACCESS_WIFI_STATE/CHANGE_WIFI_MULTICAST_STATE，manifest 开启 usesCleartextTraffic。
+- 红米 Android 15 扫描权限修复已包含（v1.5.2：MANAGE_EXTERNAL_STORAGE + 引导到“所有文件访问权限”页面）。
