@@ -361,7 +361,7 @@ public final class MainActivity extends Activity {
         final List<Book> bs = ShelfStore.books();
         StringBuilder info = new StringBuilder("共 ").append(bs.size()).append(" 本");
         if (scanning) info.append("  ·  正在扫描存储…");
-        if (manageMode) info.append("  ·  管理模式：点右侧“移除”（移除后不再自动加入）");
+        if (manageMode) info.append("  ·  管理模式：展开全部分组，可改分组或移除");
         if (!hasStoragePerm()) info.append(Build.VERSION.SDK_INT >= 30
                 ? "  ·  未授权“所有文件访问”，点「扫描」去授权" : "  ·  未授权存储，点「扫描」授权");
         else if (bs.isEmpty() && !scanning) info.append("  ·  点右上角「扫描」查找本机 TXT / EPUB");
@@ -404,31 +404,50 @@ public final class MainActivity extends Activity {
             }
         }
 
-        // 默认按分组显示
+        // 默认按分组显示：折叠成文件夹，首页每组最多露出 2 本，其余收进分组
         Map<String, List<Book>> groups = groupByUser(bs);
         boolean first = true;
         for (Map.Entry<String, List<Book>> e : groups.entrySet()) {
             if (!first) listBox.addView(Ui.divider(this));
+            final String gname = e.getKey();
+            final List<Book> list = e.getValue();
+
             LinearLayout gh = new LinearLayout(this);
             gh.setOrientation(LinearLayout.HORIZONTAL);
             gh.setGravity(Gravity.CENTER_VERTICAL);
             gh.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 4));
-            final String gname = e.getKey();
-            final boolean isUngrouped = "（未分组）".equals(gname);
-            TextView gt = Ui.text(this, gname + "  ·  " + e.getValue().size() + " 本", 17);
+            TextView gt = Ui.text(this, gname + "  ·  " + list.size() + " 本", 17);
             gt.setTypeface(Typeface.DEFAULT_BOLD);
             gh.addView(gt, Ui.weight1());
-            if (!isUngrouped) {
-                gh.addView(headerBtn("进入", new View.OnClickListener() {
+            gh.addView(headerBtn("进入", new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    enterGroup(gname);
+                    render();
+                }
+            }));
+            listBox.addView(gh);
+
+            int limit = manageMode ? list.size() : Math.min(2, list.size());
+            for (int i = 0; i < limit; i++) {
+                listBox.addView(bookRow(list.get(i)));
+                listBox.addView(Ui.divider(this));
+            }
+            int rest = list.size() - limit;
+            if (rest > 0) {
+                LinearLayout more = new LinearLayout(this);
+                more.setOrientation(LinearLayout.HORIZONTAL);
+                more.setGravity(Gravity.CENTER_VERTICAL);
+                more.setPadding(Ui.dp(this, 4), Ui.dp(this, 8), 0, Ui.dp(this, 8));
+                TextView mt = Ui.text(this, "… 还有 " + rest + " 本，点此查看全部", 14);
+                more.addView(mt, Ui.weight1());
+                more.setClickable(true);
+                more.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         enterGroup(gname);
                         render();
                     }
-                }));
-            }
-            listBox.addView(gh);
-            for (final Book b : e.getValue()) {
-                listBox.addView(bookRow(b));
+                });
+                listBox.addView(more);
                 listBox.addView(Ui.divider(this));
             }
             first = false;
