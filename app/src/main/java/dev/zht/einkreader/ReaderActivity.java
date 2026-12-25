@@ -690,7 +690,8 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
                 if (idx < 0) break;
                 hits.add(idx);
                 String ctx = contextOf(idx, q.length());
-                labels.add(ctx);
+                String chTitle = chapters.get(chapterIndexFor(idx)).title;
+                labels.add(chTitle + "\n" + ctx);
                 from = idx + Math.max(1, q.length());
                 count++;
             }
@@ -712,6 +713,9 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             }
         });
         tocList.setOnItemLongClickListener(null);
+        tocList.post(new Runnable() {
+            @Override public void run() { tocList.setSelection(0); }
+        });
     }
 
     /** 结果摘要：命中处前后各取若干字。用原始文本、保留匹配大小写 */
