@@ -1,6 +1,8 @@
 package dev.zht.einkreader;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -10,7 +12,10 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
 import android.text.TextPaint;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -18,6 +23,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -56,6 +62,13 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private boolean toolbarVisible = false;
     private LinearLayout tocOverlay;
     private ListView tocList;
+    private TextView panelTitle;
+    private TextView tabToc, tabBookmarks, tabSearch;
+    private LinearLayout searchRow;
+    private EditText searchInput;
+    private LinearLayout bookmarkBar;
+    private int panelTab = 0;
+    private static final int TAB_TOC = 0, TAB_BOOKMARK = 1, TAB_SEARCH = 2;
     private SettingsPanel.Panel settingsPanel;
     private long lastVolumeDownTime = 0L;
     private static final long VOLUME_DEBOUNCE_MS = 350L;
@@ -99,12 +112,15 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
         btns.addView(toolBtn("目录", new View.OnClickListener() {
-            @Override public void onClick(View v) { showToc(); }
+            @Override public void onClick(View v) { showPanel(TAB_TOC); }
         }), Ui.weight1());
-        btns.addView(toolBtn("上一章", new View.OnClickListener() {
+        btns.addView(toolBtn("书签", new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleBookmarkHere(); }
+        }), Ui.weight1());
+        btns.addView(toolBtn("上章", new View.OnClickListener() {
             @Override public void onClick(View v) { openChapter(curChapter - 1, 0); }
         }), Ui.weight1());
-        btns.addView(toolBtn("下一章", new View.OnClickListener() {
+        btns.addView(toolBtn("下章", new View.OnClickListener() {
             @Override public void onClick(View v) { openChapter(curChapter + 1, 0); }
         }), Ui.weight1());
         btns.addView(toolBtn("设置", new View.OnClickListener() {
@@ -120,7 +136,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         tlp.gravity = Gravity.BOTTOM;
         root.addView(toolbar, tlp);
 
-        // 目录浮层
+        // 目录 / 书签 / 搜索 浮层
         tocOverlay = new LinearLayout(this);
         tocOverlay.setOrientation(LinearLayout.VERTICAL);
         tocOverlay.setBackgroundColor(Color.WHITE);
@@ -129,14 +145,72 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         theader.setOrientation(LinearLayout.HORIZONTAL);
         theader.setGravity(Gravity.CENTER_VERTICAL);
         theader.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 6));
-        TextView tt = Ui.text(this, "目录", 22);
-        tt.setTypeface(Typeface.DEFAULT_BOLD);
-        theader.addView(tt, Ui.weight1());
+        panelTitle = Ui.text(this, "目录", 22);
+        panelTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        theader.addView(panelTitle, Ui.weight1());
         theader.addView(Ui.btn(this, "关闭", new View.OnClickListener() {
             @Override public void onClick(View v) { hideOverlays(); }
         }));
         tocOverlay.addView(theader);
         tocOverlay.addView(Ui.divider(this));
+
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        tabToc = tabBtn("目录", TAB_TOC);
+        tabBookmarks = tabBtn("书签", TAB_BOOKMARK);
+        tabSearch = tabBtn("搜索", TAB_SEARCH);
+        tabRow.addView(tabToc, tabLp(0));
+        tabRow.addView(tabBookmarks, tabLp(1));
+        tabRow.addView(tabSearch, tabLp(2));
+        tocOverlay.addView(tabRow);
+        tocOverlay.addView(Ui.divider(this));
+
+        // 书签工具行（仅书签页显示）
+        bookmarkBar = new LinearLayout(this);
+        bookmarkBar.setOrientation(LinearLayout.HORIZONTAL);
+        bookmarkBar.setGravity(Gravity.CENTER_VERTICAL);
+        bookmarkBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        TextView bmHint = Ui.text(this, "长按列表项可删除书签", 13);
+        bookmarkBar.addView(bmHint, Ui.weight1());
+        bookmarkBar.addView(Ui.btn(this, "＋ 当前页", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                addBookmarkAtCurrent();
+                fillPanel();
+            }
+        }));
+        bookmarkBar.setVisibility(View.GONE);
+        tocOverlay.addView(bookmarkBar);
+        tocOverlay.addView(Ui.divider(this));
+
+        // 搜索输入行（仅搜索页显示）
+        searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchRow.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        searchInput = new EditText(this);
+        searchInput.setSingleLine(true);
+        searchInput.setHint("输入关键词");
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        searchInput.setTextColor(Color.BLACK);
+        searchInput.setHintTextColor(Color.DKGRAY);
+        searchInput.setBackgroundColor(Color.WHITE);
+        searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        searchInput.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+        searchRow.addView(searchInput, Ui.weight1());
+        searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                runSearch();
+                return true;
+            }
+        });
+        searchRow.addView(Ui.btn(this, "搜索", new View.OnClickListener() {
+            @Override public void onClick(View v) { runSearch(); }
+        }));
+        searchRow.setVisibility(View.GONE);
+        tocOverlay.addView(searchRow);
+        tocOverlay.addView(Ui.divider(this));
+
         tocList = new ListView(this);
         tocList.setDivider(new ColorDrawable(Color.BLACK));
         tocList.setDividerHeight(Math.max(1, Ui.dp(this, 1)));
@@ -423,22 +497,73 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     // ---------------- 目录 / 设置 / 字体 ----------------
 
-    private void showToc() {
+    private LinearLayout.LayoutParams tabLp(int idx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        int g = Ui.dp(this, 8);
+        lp.setMargins(idx == 0 ? 0 : g / 2, 0, idx == 2 ? 0 : g / 2, 0);
+        return lp;
+    }
+
+    private TextView tabBtn(String label, final int tab) {
+        TextView t = Ui.btn(this, label, new View.OnClickListener() {
+            @Override public void onClick(View v) { showPanel(tab); }
+        });
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        t.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        return t;
+    }
+
+    /** 打开浮层并切到指定页签：0 目录 / 1 书签 / 2 搜索 */
+    private void showPanel(int tab) {
+        if (text == null) return;
+        panelTab = tab;
         toolbar.setVisibility(View.GONE);
         toolbarVisible = false;
         settingsPanel.view.setVisibility(View.GONE);
+        tabToc.setSelected(tab == TAB_TOC);
+        tabBookmarks.setSelected(tab == TAB_BOOKMARK);
+        tabSearch.setSelected(tab == TAB_SEARCH);
+        searchRow.setVisibility(tab == TAB_SEARCH ? View.VISIBLE : View.GONE);
+        bookmarkBar.setVisibility(tab == TAB_BOOKMARK ? View.VISIBLE : View.GONE);
+        if (tab == TAB_TOC) panelTitle.setText("目录");
+        else if (tab == TAB_BOOKMARK) panelTitle.setText("书签");
+        else panelTitle.setText("搜索");
+        fillPanel();
+        tocOverlay.setVisibility(View.VISIBLE);
+        if (tab == TAB_SEARCH) {
+            searchInput.requestFocus();
+            searchInput.post(new Runnable() {
+                @Override public void run() {
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(searchInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }
+            });
+        }
+    }
+
+    private void fillPanel() {
+        if (panelTab == TAB_TOC) fillToc();
+        else if (panelTab == TAB_BOOKMARK) fillBookmarks();
+        else fillSearchResults();
+    }
+
+    private TextView plainRow(String s, int sp, boolean bold) {
+        TextView tv = Ui.text(this, s, sp);
+        tv.setTextColor(Color.BLACK);
+        tv.setBackgroundColor(Color.WHITE);
+        tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private void fillToc() {
         List<String> titles = new ArrayList<>(chapters.size());
         for (int i = 0; i < chapters.size(); i++) titles.add((i + 1) + ". " + chapters.get(i).title);
         ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, titles) {
             @Override public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(Color.BLACK);
-                tv.setBackgroundColor(Color.WHITE);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-                tv.setPadding(Ui.dp(ReaderActivity.this, 16), Ui.dp(ReaderActivity.this, 12),
-                        Ui.dp(ReaderActivity.this, 16), Ui.dp(ReaderActivity.this, 12));
-                tv.setTypeface(position == curChapter ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                return tv;
+                return plainRow(getItem(position), 16, position == curChapter);
             }
         };
         tocList.setAdapter(ad);
@@ -451,7 +576,152 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
                 openChapter(position, 0);
             }
         });
-        tocOverlay.setVisibility(View.VISIBLE);
+        tocList.setOnItemLongClickListener(null);
+    }
+
+    // ---------------- 书签 ----------------
+
+    private void toggleBookmarkHere() {
+        if (text == null || curLayout == null) return;
+        int off = currentGlobalOffset();
+        if (ShelfStore.addBookmark(this, path, off)) toast("已加书签");
+        else toast("当前位置已有书签");
+    }
+
+    private void addBookmarkAtCurrent() {
+        if (text == null || curLayout == null) return;
+        int off = currentGlobalOffset();
+        if (ShelfStore.addBookmark(this, path, off)) toast("已加书签");
+        else toast("当前位置已有书签");
+    }
+
+    private void fillBookmarks() {
+        final List<Integer> marks = ShelfStore.bookmarks(path);
+        final List<String> labels = new ArrayList<>();
+        final List<Integer> offsets = new ArrayList<>();
+        for (int i = 0; i < marks.size(); i++) {
+            int off = Math.max(0, Math.min(marks.get(i), Math.max(0, text.length() - 1)));
+            int ci = chapterIndexFor(off);
+            int local = off - chapters.get(ci).start;
+            String snippet = chapterSnippet(ci, local);
+            String title = (i + 1) + ". " + chapters.get(ci).title
+                    + (snippet.isEmpty() ? "" : "\n" + snippet);
+            labels.add(title);
+            offsets.add(marks.get(i));
+        }
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                return plainRow(getItem(position), 15, false);
+            }
+        };
+        tocList.setAdapter(ad);
+        tocList.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                int off = offsets.get(position);
+                hideOverlays();
+                jumpToOffset(off);
+            }
+        });
+        tocList.setOnItemLongClickListener(new android.widget.AdapterView.OnItemLongClickListener() {
+            @Override public boolean onItemLongClick(android.widget.AdapterView<?> parent, View view, final int position, long id) {
+                new AlertDialog.Builder(ReaderActivity.this)
+                        .setTitle("删除书签")
+                        .setMessage("删除第 " + (position + 1) + " 个书签？")
+                        .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                ShelfStore.removeBookmark(ReaderActivity.this, path, offsets.get(position));
+                                fillBookmarks();
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+                return true;
+            }
+        });
+        if (marks.isEmpty()) {
+            tocList.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1,
+                    new String[]{"暂无书签，点「＋ 当前页」或工具栏「书签」添加"}) {
+                @Override public View getView(int position, View convertView, ViewGroup parent) {
+                    return plainRow(getItem(position), 15, false);
+                }
+            });
+        }
+    }
+
+    /** 书签列表里显示当前位置附近的原文片段 */
+    private String chapterSnippet(int chapterIdx, int localOffset) {
+        if (text == null || chapterIdx < 0 || chapterIdx >= chapters.size()) return "";
+        ChapterSplitter.Chapter ch = chapters.get(chapterIdx);
+        int start = ch.start + Math.max(0, Math.min(localOffset, ch.end - ch.start));
+        if (start >= ch.end) start = Math.max(ch.start, ch.end - 1);
+        int from = Math.max(ch.start, start);
+        int to = Math.min(ch.end, from + 40);
+        String s = text.substring(from, to).replace('\n', ' ').trim();
+        if (from + 40 < ch.end) s = s + "…";
+        return s;
+    }
+
+    private void jumpToOffset(int offset) {
+        if (text == null || chapters.isEmpty()) return;
+        int off = Math.max(0, Math.min(offset, Math.max(0, text.length() - 1)));
+        relayout(off);
+    }
+
+    // ---------------- 搜索 ----------------
+
+    private void runSearch() {
+        if (text == null) return;
+        panelTab = TAB_SEARCH;
+        fillSearchResults();
+    }
+
+    private void fillSearchResults() {
+        final String q = searchInput.getText().toString().trim();
+        final List<Integer> hits = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+        if (q.isEmpty()) {
+            labels.add("输入关键词后点「搜索」");
+        } else {
+            String lowerText = text.toLowerCase(Locale.ROOT);
+            String lowerQ = q.toLowerCase(Locale.ROOT);
+            int from = 0, count = 0;
+            while (count < 300) {
+                int idx = lowerText.indexOf(lowerQ, from);
+                if (idx < 0) break;
+                hits.add(idx);
+                String ctx = contextOf(idx, q.length());
+                labels.add(ctx);
+                from = idx + Math.max(1, q.length());
+                count++;
+            }
+            if (hits.isEmpty()) labels.add("没有找到「" + q + "」");
+            else if (hits.size() >= 300) labels.add("… 结果较多，仅显示前 300 条（可尝试更长的关键词）");
+        }
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                return plainRow(getItem(position), 15, false);
+            }
+        };
+        tocList.setAdapter(ad);
+        tocList.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position < hits.size()) {
+                    hideOverlays();
+                    jumpToOffset(hits.get(position));
+                }
+            }
+        });
+        tocList.setOnItemLongClickListener(null);
+    }
+
+    /** 结果摘要：命中处前后各取若干字。用原始文本、保留匹配大小写 */
+    private String contextOf(int idx, int qlen) {
+        int from = Math.max(0, idx - 16);
+        int to = Math.min(text.length(), idx + qlen + 16);
+        String s = text.substring(from, to).replace('\n', ' ').trim();
+        if (from > 0) s = "…" + s;
+        if (to < text.length()) s = s + "…";
+        return s;
     }
 
     private void showSettings() {
@@ -465,8 +735,18 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     }
 
     private void hideOverlays() {
+        hideIme();
         if (tocOverlay != null) tocOverlay.setVisibility(View.GONE);
         if (settingsPanel != null) settingsPanel.view.setVisibility(View.GONE);
+    }
+
+    private void hideIme() {
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null && searchInput != null) imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void pickFontFile() {
@@ -569,6 +849,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             return;
         }
         if (tocOverlay != null && tocOverlay.getVisibility() == View.VISIBLE) {
+            hideIme();
             tocOverlay.setVisibility(View.GONE);
             return;
         }

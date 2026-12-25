@@ -1,5 +1,8 @@
 package dev.zht.einkreader;
 
+import java.util.ArrayList;
+import java.util.List;
+
 final class Book {
     String path;
     String title;
@@ -11,6 +14,8 @@ final class Book {
     long lastRead;
     /** 用户自定义分组（空或 null 表示未分组） */
     String group;
+    /** 书签：全书字符偏移（升序） */
+    List<Integer> bookmarks = new ArrayList<>();
 
     Book() {}
 

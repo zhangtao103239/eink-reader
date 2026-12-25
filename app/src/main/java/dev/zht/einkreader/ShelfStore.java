@@ -53,6 +53,12 @@ final class ShelfStore {
                 b.chars = o.optInt("chars");
                 b.lastRead = o.optLong("lastRead");
                 b.group = o.optString("group", "");
+                JSONArray bm = o.optJSONArray("bookmarks");
+                if (bm != null) {
+                    Set<Integer> set = new TreeSet<>();
+                    for (int k = 0; k < bm.length(); k++) set.add(bm.optInt(k, 0));
+                    b.bookmarks = new ArrayList<>(set);
+                }
                 if (b.path != null && !b.path.isEmpty()) BOOKS.add(b);
             }
             Set<String> ign = sp.getStringSet("ignored_v1", null);
@@ -76,6 +82,7 @@ final class ShelfStore {
                 o.put("chars", b.chars);
                 o.put("lastRead", b.lastRead);
                 o.put("group", b.group == null ? "" : b.group);
+                o.put("bookmarks", bmJson(b.bookmarks));
                 arr.put(o);
             }
             app.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply();
@@ -112,9 +119,16 @@ final class ShelfStore {
             o.put("chars", b.chars);
             o.put("lastRead", b.lastRead);
             o.put("group", b.group == null ? "" : b.group);
+            o.put("bookmarks", bmJson(b.bookmarks));
             arr.put(o);
         }
         return arr;
+    }
+
+    private static JSONArray bmJson(List<Integer> bm) {
+        JSONArray a = new JSONArray();
+        if (bm != null) for (Integer v : bm) if (v != null) a.put(v.intValue());
+        return a;
     }
 
     /** 合并远端书架与进度：同一本书取 lastRead 较新的一方；本地没有且文件存在的书加入书架。
@@ -134,6 +148,7 @@ final class ShelfStore {
             int rChars = o.optInt("chars");
             long rLastRead = o.optLong("lastRead");
             String rGroup = o.optString("group", "");
+            JSONArray rBm = o.optJSONArray("bookmarks");
             if (rPath == null || rPath.isEmpty()) continue;
 
             Book local = find(rPath);
@@ -165,6 +180,15 @@ final class ShelfStore {
                     local.path = rPath;
                     upd = true;
                 }
+                // 书签取并集（两边各自加过的都保留）
+                if (rBm != null) {
+                    Set<Integer> set = new TreeSet<>(local.bookmarks);
+                    for (int k = 0; k < rBm.length(); k++) set.add(rBm.optInt(k, 0));
+                    if (set.size() != local.bookmarks.size()) {
+                        local.bookmarks = new ArrayList<>(set);
+                        upd = true;
+                    }
+                }
                 // 分组取非空一方（远端有分组且本地无，或远端分组变更）
                 if (rGroup != null && !rGroup.isEmpty()
                         && (local.group == null || local.group.isEmpty() || rLastRead > local.lastRead)) {
@@ -180,6 +204,11 @@ final class ShelfStore {
                 nb.chars = Math.max(0, rChars);
                 nb.lastRead = rLastRead;
                 nb.group = rGroup == null ? "" : rGroup;
+                if (rBm != null) {
+                    Set<Integer> set = new TreeSet<>();
+                    for (int k = 0; k < rBm.length(); k++) set.add(rBm.optInt(k, 0));
+                    nb.bookmarks = new ArrayList<>(set);
+                }
                 BOOKS.add(nb);
                 changed++;
             }
@@ -261,6 +290,33 @@ final class ShelfStore {
         if (b == null) return;
         b.group = group == null ? "" : group.trim();
         save();
+    }
+
+    /** 某本书的全部书签（升序副本） */
+    static synchronized List<Integer> bookmarks(String path) {
+        Book b = find(path);
+        if (b == null) return new ArrayList<>();
+        return new ArrayList<>(b.bookmarks);
+    }
+
+    static synchronized boolean addBookmark(Context c, String path, int offset) {
+        init(c);
+        Book b = find(path);
+        if (b == null) return false;
+        if (b.bookmarks.contains(offset)) return false;
+        b.bookmarks.add(offset);
+        Collections.sort(b.bookmarks);
+        save();
+        return true;
+    }
+
+    static synchronized boolean removeBookmark(Context c, String path, int offset) {
+        init(c);
+        Book b = find(path);
+        if (b == null) return false;
+        if (!b.bookmarks.remove(Integer.valueOf(offset))) return false;
+        save();
+        return true;
     }
 
     /** 全部已使用的自定义分组名（中文拼音序） */
