@@ -2,6 +2,7 @@ package dev.zht.einkreader;
 
 import android.content.Context;
 import android.os.Build;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,6 +38,7 @@ final class LanSync {
     static final int DISCOVERY_PORT = 45871;
     static final int HTTP_PORT = 45872;
     private static final String MAGIC = "EINKREADER_DISCOVER/1";
+    private static final String TAG = "LanSync";
 
     static final class Device {
         final String ip;
@@ -98,8 +100,10 @@ final class LanSync {
             }, "LanSync-UDP");
             discoveryThread.setDaemon(true);
             discoveryThread.start();
+            Log.i(TAG, "server started ip=" + localIp() + " port=" + port);
             return localIp() + ":" + port;
         } catch (Throwable t) {
+            Log.e(TAG, "start failed", t);
             stop();
             return null;
         }
@@ -224,6 +228,7 @@ final class LanSync {
                     String s = new String(p.getData(), p.getOffset(), p.getLength(), StandardCharsets.UTF_8);
                     JSONObject o = new JSONObject(s);
                     String ip = p.getAddress().getHostAddress();
+                    if (ip.equals(localIp())) continue; // 自己应答自己的广播，忽略
                     String name = o.optString("name", "Android");
                     int port = o.optInt("port", HTTP_PORT);
                     int books = o.optInt("books", 0);
@@ -232,10 +237,12 @@ final class LanSync {
                 } catch (Throwable ignored) {
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "discover failed", t);
         } finally {
             try { if (sock != null) sock.close(); } catch (Throwable ignored) {}
         }
+        Log.i(TAG, "discover found=" + found.size());
         return new ArrayList<>(found.values());
     }
 
@@ -356,7 +363,8 @@ final class LanSync {
             } else {
                 sendJson(out, 404, "{\"error\":\"unknown\"}");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "handle client error", t);
         } finally {
             try { s.close(); } catch (Throwable ignored) {}
         }
@@ -451,7 +459,7 @@ final class LanSync {
         resp.put("name", deviceName());
         resp.put("port", port);
         resp.put("merged", merged);
-        resp.put("progress", new JSONArray(progressJsonArray()));
+        resp.put("progress", progressJsonArray());
         resp.put("offer", offer);
         resp.put("want", want);
         return resp.toString();
@@ -630,8 +638,9 @@ final class LanSync {
             SyncStore.export(ctx);
             return new SyncResult(true, msg);
         } catch (Throwable t) {
+            Log.w(TAG, "sync failed with " + dev.ip + ":" + dev.port, t);
             String m = t.getMessage();
-            return new SyncResult(false, "同步失败：" + (m == null ? t.getClass().getSimpleName() : m));
+            return new SyncResult(false, "同步失败：" + t.getClass().getSimpleName() + (m == null ? "" : "：" + m));
         }
     }
 
@@ -677,7 +686,11 @@ final class LanSync {
         InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
         String text = in == null ? null : new String(readAll(in), StandardCharsets.UTF_8);
         conn.disconnect();
-        return code == 200 ? text : null;
+        if (code != 200) {
+            Log.w(TAG, "POST " + url + " -> HTTP " + code + " " + text);
+            throw new java.io.IOException("HTTP " + code + (text == null ? "" : " " + text));
+        }
+        return text;
     }
 
     private static byte[] httpGetBytes(String url) throws Exception {
@@ -687,6 +700,7 @@ final class LanSync {
         conn.setRequestMethod("GET");
         int code = conn.getResponseCode();
         if (code != 200) {
+            Log.w(TAG, "GET " + url + " -> HTTP " + code);
             conn.disconnect();
             return null;
         }

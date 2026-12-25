@@ -80,3 +80,7 @@ app/src/main/java/dev/zht/einkreader/
   - 同步文件：`/sdcard/Download/墨水阅读/progress.json`（书架+进度），启动/回书架/退出阅读时自动导出与合并（同一本书取 lastRead 较新一方；路径不同时按 标题+大小 匹配）；设置面板提供「导出进度 / 导入合并」。
   - 局域网同步（同一 Wi-Fi，无需电脑/服务器）：设置里 A 机点「开启共享」（临时 HTTP 45872 + UDP 广播发现 45871），B 机点「发现设备并同步…」选择设备 → 双向合并进度并互传缺失 TXT/EPUB（`POST /sync`、`GET/POST /book`、`GET/POST /progress`、`GET /ping`）。新增权限 INTERNET/ACCESS_NETWORK_STATE/ACCESS_WIFI_STATE/CHANGE_WIFI_MULTICAST_STATE，manifest 开启 usesCleartextTraffic。
 - 红米 Android 15 扫描权限修复已包含（v1.5.2：MANAGE_EXTERNAL_STORAGE + 引导到“所有文件访问权限”页面）。
+- v1.6.1 修复局域网同步失败：服务端 /sync 响应里误写 `new JSONArray(progressJsonArray())`
+  （JSONArray 不是 Collection，抛 JSONException 导致连接被直接关闭、客户端报“连接失败”）；
+  改为直接放入 JSONArray。另为 LanSync 增加 `Log` 日志（tag=LanSync：启动/发现/HTTP 错误/异常堆栈），
+  发现列表过滤本机 IP，POST/GET 非 200 时把 HTTP 状态与响应写进日志并作为错误信息返回。
