@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 /** 书架持久化：书籍列表 + 阅读进度 */
 final class ShelfStore {
@@ -51,6 +52,7 @@ final class ShelfStore {
                 b.offset = o.optInt("offset");
                 b.chars = o.optInt("chars");
                 b.lastRead = o.optLong("lastRead");
+                b.group = o.optString("group", "");
                 if (b.path != null && !b.path.isEmpty()) BOOKS.add(b);
             }
             Set<String> ign = sp.getStringSet("ignored_v1", null);
@@ -73,6 +75,7 @@ final class ShelfStore {
                 o.put("offset", b.offset);
                 o.put("chars", b.chars);
                 o.put("lastRead", b.lastRead);
+                o.put("group", b.group == null ? "" : b.group);
                 arr.put(o);
             }
             app.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply();
@@ -108,6 +111,7 @@ final class ShelfStore {
             o.put("offset", b.offset);
             o.put("chars", b.chars);
             o.put("lastRead", b.lastRead);
+            o.put("group", b.group == null ? "" : b.group);
             arr.put(o);
         }
         return arr;
@@ -129,6 +133,7 @@ final class ShelfStore {
             int rOffset = o.optInt("offset");
             int rChars = o.optInt("chars");
             long rLastRead = o.optLong("lastRead");
+            String rGroup = o.optString("group", "");
             if (rPath == null || rPath.isEmpty()) continue;
 
             Book local = find(rPath);
@@ -160,12 +165,21 @@ final class ShelfStore {
                     local.path = rPath;
                     upd = true;
                 }
+                // 分组取非空一方（远端有分组且本地无，或远端分组变更）
+                if (rGroup != null && !rGroup.isEmpty()
+                        && (local.group == null || local.group.isEmpty() || rLastRead > local.lastRead)) {
+                    if (!rGroup.equals(local.group)) {
+                        local.group = rGroup;
+                        upd = true;
+                    }
+                }
                 if (upd) changed++;
             } else if (new File(rPath).isFile()) {
                 Book nb = new Book(rPath, rTitle.isEmpty() ? BookScanner.titleOf(rName) : rTitle, rName, rSize, rMtime);
                 nb.offset = Math.max(0, rOffset);
                 nb.chars = Math.max(0, rChars);
                 nb.lastRead = rLastRead;
+                nb.group = rGroup == null ? "" : rGroup;
                 BOOKS.add(nb);
                 changed++;
             }
@@ -238,6 +252,24 @@ final class ShelfStore {
         b.chars = totalChars;
         b.lastRead = time;
         save();
+    }
+
+    /** 设置书籍的自定义分组（空串表示取消分组） */
+    static synchronized void setGroup(Context c, String path, String group) {
+        init(c);
+        Book b = find(path);
+        if (b == null) return;
+        b.group = group == null ? "" : group.trim();
+        save();
+    }
+
+    /** 全部已使用的自定义分组名（中文拼音序） */
+    static synchronized List<String> groupNames() {
+        Set<String> s = new TreeSet<>(java.text.Collator.getInstance(java.util.Locale.CHINA));
+        for (Book b : BOOKS) {
+            if (b.group != null && !b.group.isEmpty()) s.add(b.group);
+        }
+        return new ArrayList<>(s);
     }
 
     static synchronized void remove(Context c, String path) {

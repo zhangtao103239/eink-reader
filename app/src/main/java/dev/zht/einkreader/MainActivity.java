@@ -2,6 +2,8 @@ package dev.zht.einkreader;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -13,11 +15,14 @@ import android.os.Environment;
 import android.provider.Settings;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -46,6 +51,7 @@ public final class MainActivity extends Activity {
     private TextView infoView;
     private boolean scanning;
     private boolean manageMode;
+    private boolean groupManageMode;
     private boolean scannedOnce;
     private long lastBackPress;
     private SettingsPanel.Panel settingsPanel;
@@ -146,6 +152,7 @@ public final class MainActivity extends Activity {
         header.addView(headerBtn("管理", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 manageMode = !manageMode;
+                if (manageMode) groupManageMode = false;
                 render();
             }
         }));
@@ -230,7 +237,7 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         addOptionGroup(box, "排序", new String[]{"最近阅读", "标题", "大小", "文件时间"}, true);
-        addOptionGroup(box, "分组", new String[]{"不分组", "按文件夹", "按阅读状态", "按格式"}, false);
+        addOptionGroup(box, "分组", new String[]{"不分组", "自己分组", "按文件夹", "按阅读状态"}, false);
 
         refreshSortButtons();
         sortOverlay.setVisibility(View.GONE);
@@ -253,8 +260,14 @@ public final class MainActivity extends Activity {
             final int idx = i;
             TextView b = Ui.btn(this, labels[i], new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    if (isSort) Prefs.setShelfSort(idx);
-                    else Prefs.setShelfGroup(idx);
+                    if (isSort) {
+                        Prefs.setShelfSort(idx);
+                    } else {
+                        Prefs.setShelfGroup(idx);
+                        // 选“自己分组”时进入分组编辑模式，每行多了「分组」按钮
+                        groupManageMode = (idx == 1);
+                        manageMode = false;
+                    }
                     refreshSortButtons();
                     render();
                 }
@@ -278,6 +291,37 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** 弹出输入框，给书设置自定义分组；输入空串则取消分组 */
+    private void promptGroup(final Book b) {
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        et.setTextColor(Color.BLACK);
+        et.setBackgroundColor(Color.WHITE);
+        et.setHint("分组名（留空=取消分组）");
+        et.setText(b.group == null ? "" : b.group);
+        et.setSelection(et.getText().length());
+        int p = Ui.dp(this, 16);
+        et.setPadding(p, p, p, p);
+        new AlertDialog.Builder(this)
+                .setTitle("分组：" + b.title)
+                .setView(et)
+                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        ShelfStore.setGroup(MainActivity.this, b.path, et.getText().toString());
+                        render();
+                    }
+                })
+                .setNeutralButton("取消分组", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        ShelfStore.setGroup(MainActivity.this, b.path, "");
+                        render();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void render() {
         if (listBox == null) return;
         listBox.removeAllViews();
@@ -285,6 +329,7 @@ public final class MainActivity extends Activity {
         StringBuilder info = new StringBuilder("共 ").append(bs.size()).append(" 本");
         if (scanning) info.append("  ·  正在扫描存储…");
         if (manageMode) info.append("  ·  管理模式：点右侧“移除”（移除后不再自动加入）");
+        if (groupManageMode) info.append("  ·  分组编辑：点行尾「分组」给书指定分组");
         if (!hasStoragePerm()) info.append(Build.VERSION.SDK_INT >= 30
                 ? "  ·  未授权“所有文件访问”，点「扫描」去授权" : "  ·  未授权存储，点「扫描」授权");
         else if (bs.isEmpty() && !scanning) info.append("  ·  点右上角「扫描」查找本机 TXT / EPUB");
@@ -333,6 +378,10 @@ public final class MainActivity extends Activity {
             String fmt = b.path.toLowerCase(Locale.ROOT).endsWith(".epub") ? "EPUB  ·  " : "";
             sub = fmt + pct + "  ·  " + formatSize(b.size);
         }
+        if (groupManageMode && b.group != null && !b.group.isEmpty()) {
+            // 自定义分组模式下，在副标题后追加当前分组名
+            sub = sub + "  ·  分组：" + b.group;
+        }
         TextView tInfo = Ui.text(this, sub, 13);
         tInfo.setPadding(0, 0, 0, 0);
         texts.addView(tInfo);
@@ -344,6 +393,10 @@ public final class MainActivity extends Activity {
                     ShelfStore.remove(MainActivity.this, b.path);
                     render();
                 }
+            }));
+        } else if (groupManageMode) {
+            row.addView(Ui.btn(this, "分组", new View.OnClickListener() {
+                @Override public void onClick(View v) { promptGroup(b); }
             }));
         } else {
             row.setClickable(true);
@@ -381,34 +434,56 @@ public final class MainActivity extends Activity {
             out.put("", all);
             return out;
         }
-        if (mode == 2) {
-            String[] order = {"在读", "未读", "已读完"};
-            for (String k : order) {
-                List<Book> l = new ArrayList<>();
-                for (Book b : all) if (k.equals(readStateOf(b))) l.add(b);
-                if (!l.isEmpty()) out.put(k, l);
+        if (mode == 1) {
+            // 用户自定义分组：按中文拼音序排列，未分组的兜底一组放最后
+            final Collator col = Collator.getInstance(Locale.CHINA);
+            Map<String, List<Book>> m = new TreeMap<>(new Comparator<String>() {
+                @Override public int compare(String a, String b) {
+                    int c = col.compare(a, b);
+                    return c != 0 ? c : a.compareTo(b);
+                }
+            });
+            for (Book b : all) {
+                String k = b.group == null ? "" : b.group.trim();
+                if (k.isEmpty()) k = "（未分组）";
+                List<Book> l = m.get(k);
+                if (l == null) {
+                    l = new ArrayList<>();
+                    m.put(k, l);
+                }
+                l.add(b);
             }
+            List<Book> un = m.remove("（未分组）");
+            out.putAll(m);
+            if (un != null) out.put("（未分组）", un);
             return out;
         }
-        final Collator col = Collator.getInstance(Locale.CHINA);
-        Map<String, List<Book>> m = new TreeMap<>(new Comparator<String>() {
-            @Override public int compare(String a, String b) {
-                int c = col.compare(a, b);
-                return c != 0 ? c : a.compareTo(b);
+        if (mode == 2) {
+            final Collator col = Collator.getInstance(Locale.CHINA);
+            Map<String, List<Book>> m = new TreeMap<>(new Comparator<String>() {
+                @Override public int compare(String a, String b) {
+                    int c = col.compare(a, b);
+                    return c != 0 ? c : a.compareTo(b);
+                }
+            });
+            for (Book b : all) {
+                String k = folderLabel(b.path);
+                List<Book> l = m.get(k);
+                if (l == null) {
+                    l = new ArrayList<>();
+                    m.put(k, l);
+                }
+                l.add(b);
             }
-        });
-        for (Book b : all) {
-            String k;
-            if (mode == 1) k = folderLabel(b.path);
-            else k = b.path != null && b.path.toLowerCase(Locale.ROOT).endsWith(".epub") ? "EPUB" : "TXT";
-            List<Book> l = m.get(k);
-            if (l == null) {
-                l = new ArrayList<>();
-                m.put(k, l);
-            }
-            l.add(b);
+            out.putAll(m);
+            return out;
         }
-        out.putAll(m);
+        String[] order = {"在读", "未读", "已读完"};
+        for (String k : order) {
+            List<Book> l = new ArrayList<>();
+            for (Book b : all) if (k.equals(readStateOf(b))) l.add(b);
+            if (!l.isEmpty()) out.put(k, l);
+        }
         return out;
     }
 
@@ -520,6 +595,11 @@ public final class MainActivity extends Activity {
         }
         if (sortOverlay != null && sortOverlay.getVisibility() == View.VISIBLE) {
             sortOverlay.setVisibility(View.GONE);
+            return;
+        }
+        if (groupManageMode) {
+            groupManageMode = false;
+            render();
             return;
         }
         if (manageMode) {

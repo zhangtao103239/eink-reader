@@ -9,6 +9,8 @@ final class Book {
     int offset;
     int chars;
     long lastRead;
+    /** 用户自定义分组（空或 null 表示未分组） */
+    String group;
 
     Book() {}
 
