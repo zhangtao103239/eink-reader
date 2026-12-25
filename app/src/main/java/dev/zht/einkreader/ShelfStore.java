@@ -53,6 +53,7 @@ final class ShelfStore {
                 b.chars = o.optInt("chars");
                 b.lastRead = o.optLong("lastRead");
                 b.group = o.optString("group", "");
+                b.groupAt = o.optLong("groupAt", 0);
                 JSONArray bm = o.optJSONArray("bookmarks");
                 if (bm != null) {
                     Set<Integer> set = new TreeSet<>();
@@ -82,6 +83,7 @@ final class ShelfStore {
                 o.put("chars", b.chars);
                 o.put("lastRead", b.lastRead);
                 o.put("group", b.group == null ? "" : b.group);
+                o.put("groupAt", b.groupAt);
                 o.put("bookmarks", bmJson(b.bookmarks));
                 arr.put(o);
             }
@@ -119,6 +121,7 @@ final class ShelfStore {
             o.put("chars", b.chars);
             o.put("lastRead", b.lastRead);
             o.put("group", b.group == null ? "" : b.group);
+            o.put("groupAt", b.groupAt);
             o.put("bookmarks", bmJson(b.bookmarks));
             arr.put(o);
         }
@@ -148,6 +151,7 @@ final class ShelfStore {
             int rChars = o.optInt("chars");
             long rLastRead = o.optLong("lastRead");
             String rGroup = o.optString("group", "");
+            long rGroupAt = o.optLong("groupAt", 0);
             JSONArray rBm = o.optJSONArray("bookmarks");
             if (rPath == null || rPath.isEmpty()) continue;
 
@@ -163,7 +167,8 @@ final class ShelfStore {
             }
             if (local != null) {
                 boolean upd = false;
-                if (rLastRead > local.lastRead) {
+                long oldLocalLastRead = local.lastRead;
+                if (rLastRead > oldLocalLastRead) {
                     boolean sameShape = local.chars == 0 || rChars == 0 || local.chars == rChars;
                     if (sameShape) {
                         local.offset = Math.max(0, Math.min(rOffset, rChars > 0 ? rChars : rOffset));
@@ -189,13 +194,21 @@ final class ShelfStore {
                         upd = true;
                     }
                 }
-                // 分组取非空一方（远端有分组且本地无，或远端分组变更）
-                if (rGroup != null && !rGroup.isEmpty()
-                        && (local.group == null || local.group.isEmpty() || rLastRead > local.lastRead)) {
-                    if (!rGroup.equals(local.group)) {
+                // 分组同步：
+                // 1) 远端带 groupAt（新版两端）：按分组修改时间取较新的一方（允许清空分组）
+                // 2) 远端不带 groupAt（旧版）：远端非空且本地未改过分组、或远端在我改分组后读过
+                String localGroup = local.group == null ? "" : local.group;
+                boolean groupDiff = !rGroup.equals(localGroup);
+                if (rGroupAt > 0) {
+                    if (rGroupAt > local.groupAt && groupDiff) {
                         local.group = rGroup;
+                        local.groupAt = rGroupAt;
                         upd = true;
                     }
+                } else if (!rGroup.isEmpty() && groupDiff
+                        && (local.groupAt == 0 || rLastRead > local.groupAt)) {
+                    local.group = rGroup;
+                    upd = true;
                 }
                 if (upd) changed++;
             } else if (new File(rPath).isFile()) {
@@ -204,6 +217,7 @@ final class ShelfStore {
                 nb.chars = Math.max(0, rChars);
                 nb.lastRead = rLastRead;
                 nb.group = rGroup == null ? "" : rGroup;
+                nb.groupAt = rGroupAt;
                 if (rBm != null) {
                     Set<Integer> set = new TreeSet<>();
                     for (int k = 0; k < rBm.length(); k++) set.add(rBm.optInt(k, 0));
@@ -289,6 +303,7 @@ final class ShelfStore {
         Book b = find(path);
         if (b == null) return;
         b.group = group == null ? "" : group.trim();
+        b.groupAt = System.currentTimeMillis();
         save();
     }
 
