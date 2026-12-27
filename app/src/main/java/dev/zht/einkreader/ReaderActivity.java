@@ -59,12 +59,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private SettingsPanel.Panel settingsPanel;
     private boolean reading = false;    // 听书进行中（锁定翻页）
     private boolean autoAdvance = false; // 读完一页自动翻页继续
-    private LinearLayout ttsPanel;
     private TextView ttsMenuBtn;
-    private boolean ttsPanelOpen = false;
-    private TextView ttsStatus;
-    private TextView ttsPauseBtn;
-    private TextView ttsResumeBtn;
     private long lastVolumeDownTime = 0L;
     private static final long VOLUME_DEBOUNCE_MS = 350L;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -81,7 +76,6 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         @Override public void onAllDone() {
             // 本章读完 → 自动续下一章（只有用户手动停止才会中断）
             if (!autoAdvance) {
-                if (ttsStatus != null) ttsStatus.setText("听书：本章读完");
                 updateTtsButtons(TtsService.S_IDLE);
                 return;
             }
@@ -90,13 +84,11 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
                 startReadCurrentPage(true);
             } else {
                 autoAdvance = false;
-                if (ttsStatus != null) ttsStatus.setText("听书：全书已读完");
                 updateTtsButtons(TtsService.S_IDLE);
                 toast("全书读完了");
             }
         }
         @Override public void onError(final String msg) {
-            if (ttsStatus != null) ttsStatus.setText("听书：失败（" + msg + "）");
             updateTtsButtons(TtsService.S_IDLE);
             reading = false;
             autoAdvance = false;
@@ -175,7 +167,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             @Override public void onClick(View v) { showSettings(); }
         }), Ui.weight1());
         ttsMenuBtn = toolBtn("听书", new View.OnClickListener() {
-            @Override public void onClick(View v) { toggleTtsPanel(); }
+            @Override public void onClick(View v) { onTtsButton(); }
         });
         btns.addView(ttsMenuBtn, Ui.weight1());
         btns.addView(toolBtn("书架", new View.OnClickListener() {
@@ -183,33 +175,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         }), Ui.weight1());
         toolbar.addView(btns);
 
-        // 听书控件（第二行，默认隐藏，点"听书"按钮展开）
-        ttsPanel = new LinearLayout(this);
-        ttsPanel.setOrientation(LinearLayout.VERTICAL);
-        ttsPanel.addView(Ui.divider(this));
-        toolbar.addView(ttsPanel);
-        ttsStatus = Ui.text(this, "听书：未开始", 13);
-        ttsStatus.setPadding(Ui.dp(this, 10), Ui.dp(this, 2), Ui.dp(this, 10), Ui.dp(this, 2));
-        ttsPanel.addView(ttsStatus);
-        LinearLayout ttsBtns = new LinearLayout(this);
-        ttsBtns.setOrientation(LinearLayout.HORIZONTAL);
-        ttsBtns.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
-        ttsBtns.addView(toolBtn("从本页播放", new View.OnClickListener() {
-            @Override public void onClick(View v) { startReadCurrentPage(); }
-        }), Ui.weight1());
-        ttsPauseBtn = toolBtn("暂停", new View.OnClickListener() {
-            @Override public void onClick(View v) { pauseReading(); }
-        });
-        ttsBtns.addView(ttsPauseBtn, Ui.weight1());
-        ttsResumeBtn = toolBtn("继续", new View.OnClickListener() {
-            @Override public void onClick(View v) { resumeReading(); }
-        });
-        ttsBtns.addView(ttsResumeBtn, Ui.weight1());
-        ttsBtns.addView(toolBtn("停止", new View.OnClickListener() {
-            @Override public void onClick(View v) { stopReading(); }
-        }), Ui.weight1());
-        ttsPanel.addView(ttsBtns);
-        ttsPanel.setVisibility(View.GONE);
+        // 听书按钮 = 第一行工具栏里的「听书」(点击起播/暂停/继续，停止只能从通知栏)
         updateTtsButtons(TtsService.S_IDLE);
         toolbar.setVisibility(View.GONE);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
@@ -594,7 +560,6 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         String rest = text.substring(Math.min(base, chEnd), chEnd);
         autoAdvance = true;
         reading = true;
-        if (ttsStatus != null) ttsStatus.setText("听书：准备中…");
         Intent it = new Intent(this, TtsService.class);
         it.setAction(TtsService.ACTION_START);
         it.putExtra(TtsService.EXTRA_TEXT, rest);
@@ -633,16 +598,16 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         return t;
     }
 
-    /** 点"听书"菜单按钮：展开/收起上方听书控件（不自动起播） */
-    private void toggleTtsPanel() {
-        if (!ttsPanelOpen) {
-            ttsPanel.setVisibility(View.VISIBLE);
-            ttsPanelOpen = true;
+    /** 听书按钮：未开播→从本页播放；朗读中→暂停；已暂停→继续 */
+    private void onTtsButton() {
+        int st = TtsService.currentState();
+        if (st == TtsService.S_WORKING || st == TtsService.S_SPEAKING) {
+            pauseReading();
+        } else if (st == TtsService.S_PAUSED) {
+            resumeReading();
         } else {
-            ttsPanel.setVisibility(View.GONE);
-            ttsPanelOpen = false;
+            startReadCurrentPage();
         }
-        // 工具栏保持可见
     }
 
     private void pauseReading() {
@@ -666,28 +631,16 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         startService(it);
         BgmPlayer.pause();
         updateTtsButtons(TtsService.S_IDLE);
-        if (ttsStatus != null) ttsStatus.setText("听书：已停止");
     }
 
     private void updateTtsButtons(int state) {
-        if (ttsStatus != null) {
-            if (state == TtsService.S_WORKING) ttsStatus.setText("听书：请求中…");
-            else if (state == TtsService.S_SPEAKING) ttsStatus.setText("听书：朗读中（已锁定翻页）");
-            else if (state == TtsService.S_PAUSED) ttsStatus.setText("听书：已暂停");
-            else if (!ttsStatus.getText().toString().startsWith("听书：本页已读完")
-                    && !ttsStatus.getText().toString().startsWith("听书：失败")) {
-                ttsStatus.setText("听书：未开始");
-            }
-        }
-        if (ttsPauseBtn != null) {
-            boolean canPause = (state == TtsService.S_SPEAKING || state == TtsService.S_WORKING);
-            ttsPauseBtn.setEnabled(canPause);
-            ttsPauseBtn.setAlpha(canPause ? 1f : 0.4f);
-        }
-        if (ttsResumeBtn != null) {
-            boolean canResume = (state == TtsService.S_PAUSED);
-            ttsResumeBtn.setEnabled(canResume);
-            ttsResumeBtn.setAlpha(canResume ? 1f : 0.4f);
+        if (ttsMenuBtn == null) return;
+        if (state == TtsService.S_SPEAKING || state == TtsService.S_WORKING) {
+            ttsMenuBtn.setText("暂停");
+        } else if (state == TtsService.S_PAUSED) {
+            ttsMenuBtn.setText("继续");
+        } else {
+            ttsMenuBtn.setText("听书");
         }
     }
 
