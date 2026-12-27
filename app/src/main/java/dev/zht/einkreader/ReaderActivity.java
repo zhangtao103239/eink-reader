@@ -59,6 +59,9 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private SettingsPanel.Panel settingsPanel;
     private boolean reading = false;    // 听书进行中（锁定翻页）
     private boolean autoAdvance = false; // 读完一页自动翻页继续
+    private LinearLayout ttsPanel;
+    private TextView ttsMenuBtn;
+    private boolean ttsPanelOpen = false;
     private TextView ttsStatus;
     private TextView ttsPauseBtn;
     private TextView ttsResumeBtn;
@@ -151,25 +154,32 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         btns.addView(toolBtn("目录", new View.OnClickListener() {
             @Override public void onClick(View v) { showToc(); }
         }), Ui.weight1());
-        btns.addView(toolBtn("上一章", new View.OnClickListener() {
+        btns.addView(toolBtn("上章", new View.OnClickListener() {
             @Override public void onClick(View v) { openChapter(curChapter - 1, 0); }
         }), Ui.weight1());
-        btns.addView(toolBtn("下一章", new View.OnClickListener() {
+        btns.addView(toolBtn("下章", new View.OnClickListener() {
             @Override public void onClick(View v) { openChapter(curChapter + 1, 0); }
         }), Ui.weight1());
         btns.addView(toolBtn("设置", new View.OnClickListener() {
             @Override public void onClick(View v) { showSettings(); }
         }), Ui.weight1());
+        ttsMenuBtn = toolBtn("听书", new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleTtsPanel(); }
+        });
+        btns.addView(ttsMenuBtn, Ui.weight1());
         btns.addView(toolBtn("书架", new View.OnClickListener() {
             @Override public void onClick(View v) { finish(); }
         }), Ui.weight1());
         toolbar.addView(btns);
 
-        // 听书控件（第二行）
-        toolbar.addView(Ui.divider(this));
+        // 听书控件（第二行，默认隐藏，点"听书"按钮展开）
+        ttsPanel = new LinearLayout(this);
+        ttsPanel.setOrientation(LinearLayout.VERTICAL);
+        ttsPanel.addView(Ui.divider(this));
+        toolbar.addView(ttsPanel);
         ttsStatus = Ui.text(this, "听书：未开始", 13);
         ttsStatus.setPadding(Ui.dp(this, 10), Ui.dp(this, 2), Ui.dp(this, 10), Ui.dp(this, 2));
-        toolbar.addView(ttsStatus);
+        ttsPanel.addView(ttsStatus);
         LinearLayout ttsBtns = new LinearLayout(this);
         ttsBtns.setOrientation(LinearLayout.HORIZONTAL);
         ttsBtns.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
@@ -187,7 +197,8 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         ttsBtns.addView(toolBtn("停止", new View.OnClickListener() {
             @Override public void onClick(View v) { stopReading(); }
         }), Ui.weight1());
-        toolbar.addView(ttsBtns);
+        ttsPanel.addView(ttsBtns);
+        ttsPanel.setVisibility(View.GONE);
         updateTtsButtons(TtsService.S_IDLE);
         toolbar.setVisibility(View.GONE);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
@@ -609,6 +620,18 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             if (!startsClean) return t.substring(cut).trim();
         }
         return t;
+    }
+
+    /** 点"听书"菜单按钮：展开/收起上方听书控件（不自动起播） */
+    private void toggleTtsPanel() {
+        if (!ttsPanelOpen) {
+            ttsPanel.setVisibility(View.VISIBLE);
+            ttsPanelOpen = true;
+        } else {
+            ttsPanel.setVisibility(View.GONE);
+            ttsPanelOpen = false;
+        }
+        // 工具栏保持可见
     }
 
     private void pauseReading() {
