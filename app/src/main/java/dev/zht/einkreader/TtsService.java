@@ -174,7 +174,12 @@ public final class TtsService extends Service {
         unitCount = 0;
 
         setState(S_WORKING);
-        startForeground(NOTIF_ID, buildNotif());
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, buildNotif(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIF_ID, buildNotif());
+        }
         updateNotif();
         if (Prefs.bgmOn()) BgmPlayer.start(this);
 

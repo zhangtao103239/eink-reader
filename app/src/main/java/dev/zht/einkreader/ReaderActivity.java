@@ -1089,8 +1089,11 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         if (TtsService.isRunning()) {
             reading = true;
             updateTtsButtons(TtsService.currentState());
-            // 重新打开阅读页时，跳到服务当前朗读到的位置
-            if (TtsService.reportedText != null && text != null) {
+            // 只有在"正在朗读"时才跳回 TTS 位置；已暂停时不要强行跳页
+            // （否则用户在暂停期间翻到别处，锁屏/解锁会被拉回暂停时的旧位置）
+            int st = TtsService.currentState();
+            if ((st == TtsService.S_SPEAKING || st == TtsService.S_WORKING)
+                    && TtsService.reportedText != null && text != null) {
                 int g = TtsService.reportedBase + Math.max(0, TtsService.reportedOffset());
                 if (g >= 0 && g < text.length()) relayout(g);
             }
