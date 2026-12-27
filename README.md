@@ -61,7 +61,7 @@ app/src/main/java/dev/zht/einkreader/
 - **MiMo-V2.5 TTS 流式朗读**：`TtsPlayer.java` 直连 `https://api.xiaomimimo.com/v1/chat/completions`（模型 `mimo-v2.5-tts`，音色 `冰糖`，PCM16 24kHz 单声道），用 `AudioTrack` 流式播放，第一块音频约 0.6s 到达；长文本自动按句切成 ≤110 字的段顺序请求。
 - **简洁交互**：阅读页工具栏（点屏幕中间/长按）第二行固定 4 个按钮——「从本页播放」「暂停」「继续」「停止」，上方一行状态文字（未开始/请求中/朗读中/已暂停/本页已读完/失败）。
 - **从本页播放**：按当前页在章节内的原文范围（`Paginator.pageRange`）取出文字朗读；不自动翻页。
-- **背景音乐**：`BgmPlayer.java` 循环播放内置纯音乐 `res/raw/bgm_loop.wav`（22.05kHz 单声道 32 秒无缝垫乐，由 `gen_bgm.py` 生成，可替换为任意 mp3/wav 并改 `R.raw.bgm_loop` 引用），音量 0.16 铺底；设置里可开关「听书时播放背景音乐」。播放/暂停/停止与朗读联动；退出阅读页（onPause）一并停止。
+- **背景音乐**：`BgmPlayer.java` 循环播放内置纯音乐 `res/raw/bgm_loop.m4a` —— 萨蒂《Gymnopédie No.1》钢琴独奏（Robin Alciatore 演奏，Wikimedia Commons 公共领域，184 秒，AAC 80kbps 单声道 44.1kHz，约 1.8MB），音量 0.16 铺底；设置里可开关「听书时播放背景音乐」。播放/暂停/停止与朗读联动；退出阅读页（onPause）一并停止。替换：把新文件放 `res/raw/bgm_loop.{m4a,mp3,wav}` 并保持 `R.raw.bgm_loop` 引用即可。
 - **API Key 由用户自己填写**：设置面板新增输入框 + 「保存 API Key」，存 `SharedPreferences`（`Prefs.ttsKey()`）；未填写时点「从本页播放」会提示并跳设置面板。**App 内不内置任何 Key**。
 - 需 `INTERNET` 权限（已加）；APK 因内置bgm增至约 1.5MB。
 
