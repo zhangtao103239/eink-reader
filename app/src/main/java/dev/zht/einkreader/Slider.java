@@ -21,7 +21,7 @@ final class Slider extends View {
 
     Slider(Context c) {
         super(c);
-        setBackgroundColor(Color.WHITE);
+        setBackgroundColor(Ui.WHITE);
     }
 
     void setRange(int min, int max) {
@@ -55,18 +55,18 @@ final class Slider extends View {
         int trackW = Math.max(1, right - left);
 
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.WHITE);
+        paint.setColor(Ui.WHITE);
         c.drawRect(left, top, right, top + trackH, paint);
 
         float ratio = max > min ? (value - min) / (float) (max - min) : 0f;
         ratio = Math.max(0f, Math.min(1f, ratio));
         int fillRight = left + Math.round(trackW * ratio);
-        paint.setColor(Color.BLACK);
+        paint.setColor(Ui.BLACK);
         c.drawRect(left, top, fillRight, top + trackH, paint);
 
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1, Ui.dp(getContext(), 1)));
-        paint.setColor(Color.BLACK);
+        paint.setColor(Ui.BLACK);
         c.drawRect(left, top, right, top + trackH, paint);
         paint.setStyle(Paint.Style.FILL);
 
@@ -75,7 +75,7 @@ final class Slider extends View {
         int thumbH = trackH + Ui.dp(getContext(), 14);
         int cx = Math.max(left, Math.min(right, fillRight));
         int ty = (h - thumbH) / 2;
-        paint.setColor(Color.BLACK);
+        paint.setColor(Ui.BLACK);
         c.drawRect(cx - thumbW / 2f, ty, cx + thumbW / 2f, ty + thumbH, paint);
     }
 

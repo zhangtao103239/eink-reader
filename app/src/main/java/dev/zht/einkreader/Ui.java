@@ -14,8 +14,15 @@ import android.widget.TextView;
 
 /** 墨水屏控件工厂：纯白底 + 纯黑字，按下反色，无任何动画 */
 final class Ui {
-    static final int BLACK = Color.BLACK;
-    static final int WHITE = Color.WHITE;
+    static int BLACK = Color.BLACK;
+    static int WHITE = Color.WHITE;
+
+    /** 跟阅读配色同步（每次进入页面/改设置时调用） */
+    static void refreshTheme(Context c) {
+        Theme.reload(c);
+        WHITE = Theme.bg();
+        BLACK = Theme.ink();
+    }
 
     private Ui() {}
 

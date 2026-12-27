@@ -20,6 +20,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -64,12 +65,16 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         Prefs.init(this);
         ShelfStore.init(this);
+        Ui.refreshTheme(this);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         buildUi();
         render();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        Ui.refreshTheme(this);
+        applyFullscreen();
         int merged = SyncStore.importFromFile(getApplicationContext());
         render();
         if (merged > 0) toast("已从同步文件合并 " + merged + " 本书的进度");
@@ -78,6 +83,31 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         SyncStore.export(getApplicationContext());
+    }
+
+    void applyFullscreen() {
+        View decor = getWindow().getDecorView();
+        if (!Prefs.fullscreen()) { decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE); return; }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            android.view.WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyFullscreen();
     }
 
     private boolean hasStoragePerm() {
@@ -124,7 +154,7 @@ public final class MainActivity extends Activity {
 
     private void buildUi() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(Ui.WHITE);
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -212,7 +242,7 @@ public final class MainActivity extends Activity {
     private LinearLayout overlayShell(String title, View.OnClickListener onClose) {
         LinearLayout overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
-        overlay.setBackgroundColor(Color.WHITE);
+        overlay.setBackgroundColor(Ui.WHITE);
         overlay.setClickable(true);
 
         LinearLayout header = new LinearLayout(this);
@@ -331,8 +361,8 @@ public final class MainActivity extends Activity {
         final EditText et = new EditText(this);
         et.setSingleLine(true);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        et.setTextColor(Color.BLACK);
-        et.setBackgroundColor(Color.WHITE);
+        et.setTextColor(Ui.BLACK);
+        et.setBackgroundColor(Ui.WHITE);
         et.setHint("新分组名");
         et.setText(b.group == null ? "" : b.group);
         et.setSelection(et.getText().length());

@@ -46,7 +46,7 @@ final class PageView extends View {
         super(c);
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
         swipeThreshold = Math.max(dp(c, 44), Math.round(c.getResources().getDisplayMetrics().widthPixels * 0.08f));
-        setBackgroundColor(Color.WHITE);
+        setBackgroundColor(Theme.bg());
     }
 
     void setListener(Listener l) { listener = l; }
@@ -58,7 +58,7 @@ final class PageView extends View {
     void setStyle(TextPaint tp, Paint fp, boolean inv, int marginLpx, int marginRpx, int marginTopPx, int marginBottomPx, int footerH) {
         textPaint = tp;
         footerPaint = fp;
-        invert = inv;
+        invert = inv;   // 兼容保留（配色由 Theme 决定）
         marginL = marginLpx;
         marginR = marginRpx;
         marginTop = marginTopPx;
@@ -82,7 +82,7 @@ final class PageView extends View {
 
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
-        c.drawColor(invert ? Color.BLACK : Color.WHITE);
+        c.drawColor(Theme.bg());
         if (layout == null || textPaint == null) return;
         int contentTop = Math.max(0, marginTop);
         int contentBottom = Math.min(h, h - marginBottom - footerHeight);
@@ -94,7 +94,7 @@ final class PageView extends View {
 
         if (footerPaint != null) {
             Paint fp = footerPaint;
-            fp.setColor(invert ? Color.WHITE : Color.BLACK);
+            fp.setColor(Theme.ink());
             float baseY = h - marginBottom - fp.getTextSize() * 0.22f;
             TextPaint tp2 = new TextPaint(fp);
             CharSequence left = TextUtils.ellipsize(chapterTitle, tp2, Math.max(10, contentW * 0.6f), TextUtils.TruncateAt.END);

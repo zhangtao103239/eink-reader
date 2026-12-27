@@ -266,11 +266,16 @@ final class SettingsPanel {
         box.addView(gap(a, 6));
         box.addView(toggle[0]);
 
-        toggle[1] = Ui.btn(a, invertLabel(), new View.OnClickListener() {
+        toggle[1] = Ui.btn(a, bgLabel(), new View.OnClickListener() {
             @Override public void onClick(View v) {
-                Prefs.setInvert(!Prefs.invert());
-                toggle[1].setText(invertLabel());
+                int m = (Prefs.bgMode() + 1) % Theme.NAMES.length;
+                Prefs.setBgMode(m);
+                Prefs.setInvert(m == 3);
+                toggle[1].setText(bgLabel());
+                Ui.refreshTheme(a);
                 cb.changed();
+                if (a instanceof ReaderActivity) ((ReaderActivity) a).reapplyTheme();
+                else if (a instanceof MainActivity) a.recreate();
             }
         });
         box.addView(gap(a, 6));
@@ -520,6 +525,7 @@ final class SettingsPanel {
 
     private static String indentLabel() { return "段首缩进两格：" + (Prefs.indent() ? "开" : "关"); }
     private static String invertLabel() { return "夜间反色（黑底白字）：" + (Prefs.invert() ? "开" : "关"); }
+    private static String bgLabel() { return "阅读背景色：" + Theme.NAMES[Math.max(0, Math.min(Theme.NAMES.length - 1, Prefs.bgMode()))]; }
     private static String keepLabel() { return "阅读时保持常亮：" + (Prefs.keepOn() ? "开" : "关"); }
     private static String tapBothLabel() { return "左右点击都到下一页：" + (Prefs.tapBothNext() ? "开" : "关"); }
     private static String swipeBothLabel() { return "左滑右滑都到下一页：" + (Prefs.swipeBothNext() ? "开" : "关"); }
