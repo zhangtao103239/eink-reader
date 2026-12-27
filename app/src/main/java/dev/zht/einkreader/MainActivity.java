@@ -105,6 +105,7 @@ public final class MainActivity extends Activity {
         header.addView(Ui.btn(this, "设置", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 settingsPanel.refreshFont(MainActivity.this);
+                settingsPanel.refreshTtsKey();
                 settingsPanel.hidePicker();
                 settingsPanel.view.setVisibility(View.VISIBLE);
                 settingsPanel.view.bringToFront();

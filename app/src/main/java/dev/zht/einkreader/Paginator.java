@@ -113,6 +113,21 @@ final class Paginator {
         return p.map[disp];
     }
 
+    /** 某页在章内原始文本中的 [start, end) 范围（用于听书朗读） */
+    static int[] pageRange(PageLayout p, int page) {
+        if (p == null || p.map == null || p.map.length == 0) return new int[]{0, 0};
+        int l0 = Math.min(Math.max(0, page) * p.linesPerPage, p.lineCount - 1);
+        int l1 = Math.min(l0 + p.linesPerPage - 1, p.lineCount - 1);
+        int dispStart = Math.max(0, p.sl.getLineStart(l0));
+        int dispEnd = Math.max(dispStart, p.sl.getLineEnd(l1) - 1);
+        int i0 = Math.min(dispStart, p.map.length - 1);
+        int i1 = Math.min(dispEnd, p.map.length - 1);
+        int a = p.map[i0];
+        int b = p.map[i1] + 1;
+        if (b < a) b = a;
+        return new int[]{a, b};
+    }
+
     static void drawPage(Canvas c, PageLayout p, int page, int left, int top, int width, int height) {
         if (p == null) return;
         int line = Math.min(page * p.linesPerPage, p.lineCount - 1);

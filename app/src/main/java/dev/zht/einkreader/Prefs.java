@@ -63,6 +63,14 @@ final class Prefs {
     static boolean tapBothNext() { return sp.getBoolean("tapBothNext", false); }
     static void setTapBothNext(boolean v) { sp.edit().putBoolean("tapBothNext", v).apply(); }
 
+    /** 听书：MiMo TTS API Key（用户自行填写） */
+    static String ttsKey() { return sp.getString("ttsKey", ""); }
+    static void setTtsKey(String v) { sp.edit().putString("ttsKey", v == null ? "" : v.trim()).apply(); }
+
+    /** 听书时播放内置背景音乐 */
+    static boolean bgmOn() { return sp.getBoolean("bgmOn", true); }
+    static void setBgmOn(boolean v) { sp.edit().putBoolean("bgmOn", v).apply(); }
+
     /** 左滑右滑都翻到下一页 */
     static boolean swipeBothNext() { return sp.getBoolean("swipeBothNext", false); }
     static void setSwipeBothNext(boolean v) { sp.edit().putBoolean("swipeBothNext", v).apply(); }

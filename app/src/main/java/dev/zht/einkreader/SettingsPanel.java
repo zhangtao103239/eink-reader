@@ -7,6 +7,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -24,6 +25,8 @@ final class SettingsPanel {
         void pickFont();
     }
 
+    static final int TOGGLE_COUNT = 7;
+
     private static final String PREVIEW_TEXT = "永字八法 中文阅读 天地玄黄 123";
 
     static final class Panel {
@@ -32,7 +35,12 @@ final class SettingsPanel {
         FrameLayout root;
         View view;
         TextView fontLabel;
+        EditText ttsKeyEdit;
         View pickerView;
+
+        void refreshTtsKey() {
+            if (ttsKeyEdit != null) ttsKeyEdit.setText(Prefs.ttsKey());
+        }
 
         void refreshFont(Context c) {
             if (fontLabel != null) fontLabel.setText("当前字体：" + Fonts.labelOf(c, Prefs.fontKey()));
@@ -245,7 +253,7 @@ final class SettingsPanel {
                 cb));
 
         // 开关项
-        final TextView[] toggle = new TextView[6];
+        final TextView[] toggle = new TextView[TOGGLE_COUNT];
         toggle[0] = Ui.btn(a, indentLabel(), new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Prefs.setIndent(!Prefs.indent());
@@ -303,6 +311,41 @@ final class SettingsPanel {
         });
         box.addView(gap(a, 6));
         box.addView(toggle[5]);
+
+        toggle[6] = Ui.btn(a, bgmLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setBgmOn(!Prefs.bgmOn());
+                toggle[6].setText(bgmLabel());
+                cb.changed();
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[6]);
+
+        // 听书 API Key
+        box.addView(gap(a, 14));
+        box.addView(Ui.text(a, "听书 API Key（MiMo TTS，自行填写）", 15));
+        final EditText keyEdit = new EditText(a);
+        keyEdit.setSingleLine(true);
+        keyEdit.setTextSize(14);
+        keyEdit.setTextColor(Ui.BLACK);
+        keyEdit.setBackground(Ui.borderBg(a));
+        keyEdit.setPadding(Ui.dp(a, 10), Ui.dp(a, 8), Ui.dp(a, 10), Ui.dp(a, 8));
+        keyEdit.setText(Prefs.ttsKey());
+        keyEdit.setHint("粘贴 API Key");
+        keyEdit.setHintTextColor(0xFF888888);
+        panel.ttsKeyEdit = keyEdit;
+        LinearLayout.LayoutParams klp = Ui.matchWrap();
+        klp.setMargins(0, Ui.dp(a, 6), 0, 0);
+        box.addView(keyEdit, klp);
+        LinearLayout.LayoutParams slp = Ui.matchWrap();
+        slp.setMargins(0, Ui.dp(a, 6), 0, 0);
+        box.addView(Ui.btn(a, "保存 API Key", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setTtsKey(keyEdit.getText() == null ? "" : keyEdit.getText().toString());
+                cb.changed();
+            }
+        }), slp);
 
         // 字体
         box.addView(gap(a, 14));
@@ -367,6 +410,7 @@ final class SettingsPanel {
     private static String keepLabel() { return "阅读时保持常亮：" + (Prefs.keepOn() ? "开" : "关"); }
     private static String tapBothLabel() { return "左右点击都到下一页：" + (Prefs.tapBothNext() ? "开" : "关"); }
     private static String swipeBothLabel() { return "左滑右滑都到下一页：" + (Prefs.swipeBothNext() ? "开" : "关"); }
+    private static String bgmLabel() { return "听书时播放背景音乐：" + (Prefs.bgmOn() ? "开" : "关"); }
     private static String fullscreenLabel() { return "沉浸式全屏（隐藏系统栏）：" + (Prefs.fullscreen() ? "开" : "关"); }
 
     private static View gap(Activity a, int dp) {
