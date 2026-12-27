@@ -138,3 +138,7 @@ app/src/main/java/dev/zht/einkreader/
 - v1.7.2 分组同步：Book.groupAt 记录分组修改时间；progress.json 增加 groupAt 字段；
   同步合并时两端都有 groupAt 按修改时间较新者胜出（支持清空分组），
   对旧版对端（无 groupAt）仍按「远端非空且本地未分组或阅读更新」兼容合并。
+
+## 阅读配色 + 全面屏（v2.9.0）
+- **阅读背景色四档**（设置面板「阅读背景色」循环切换）：白色 / 米黄(#F2E9D8 墨黑 #3A342B) / 护眼绿(#CCE8CF 深绿 #1E3B23) / 夜间(#111 浅灰 #B9B9B9)。统一由 `Theme.java` 提供 `bg()/ink()`，`Ui.WHITE/Ui.BLACK` 与控制栏、浮层、列表、拖拽条同步换色；旧 `invert` 开关兼容（迁移为「夜间」档）。
+- **全面屏适配**：Android 11+ 用 `WindowInsetsController.hide(statusBars|navigationBars)` + `setDecorFitsSystemWindows(false)`，低版本走旧 `SYSTEM_UI_FLAG_IMMERSIVE_STICKY`；主题里加 `windowLayoutInDisplayCutoutMode=shortEdges` 让内容延伸进刘海/挖孔区；书架页也全屏。
