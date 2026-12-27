@@ -62,21 +62,29 @@ public final class TtsService extends Service {
     private static final int SR = 24000;
     private static final int MAX_SEG = 100;
 
-    // 类别 -> 预置音色（未列出者走 voicedesign）
-    private static final Map<String, String> PRESET_VOICE = new HashMap<>();
+    // 音色表：
+    // - 旁白：固定用内置预置音色「冰糖」，全局统一，不参与分类
+    // - 其他类别：用 mimo-v2.5-tts-voicedesign 文字定义音色（每类一段描述）
     private static final Map<String, String> DESIGN_VOICE = new HashMap<>();
+    private static final Map<String, String> STYLE_TAG = new HashMap<>();
     static {
-        PRESET_VOICE.put("青年男性", "苏打");
-        PRESET_VOICE.put("青年女性", "冰糖");
-        PRESET_VOICE.put("老年男性", "白桦");
-        PRESET_VOICE.put("老年女性", "茉莉");
-        DESIGN_VOICE.put("幼儿女性", "六七岁小女孩，稚嫩清脆，语速稍快，声音明亮");
-        DESIGN_VOICE.put("幼儿男性", "六七岁小男孩，稚嫩清脆，语速稍快，声音明亮");
-        DESIGN_VOICE.put("未知", "中性成年人的声音，语速平稳");
-        DESIGN_VOICE.put("非角色", "旁白叙述者，平静沉稳，语速中等");
+        DESIGN_VOICE.put("青年男性", "二十五岁左右的年轻男性，声音清爽干净、略带厚度，语速中等，自如有朝气");
+        DESIGN_VOICE.put("青年女性", "二十岁出头的年轻女性，声音清亮柔和，语速中等，细腻自然");
+        DESIGN_VOICE.put("老年男性", "六十多岁的老者，嗓音低沉沙哑、略带沧桑，语速偏慢，稳重");
+        DESIGN_VOICE.put("老年女性", "六十多岁的老太太，声音温和慈祥略带沙哑，语速偏慢，有岁月感");
+        DESIGN_VOICE.put("幼儿女性", "六七岁小女孩，声音稚嫩清脆，语速稍快，带点奶音");
+        DESIGN_VOICE.put("幼儿男性", "六七岁小男孩，声音稚嫩清脆，语速稍快，活泼");
+        DESIGN_VOICE.put("非角色", "绘声绘色的讲述者，语速中等，语气略带起伏，像在讲一个故事");
+        DESIGN_VOICE.put("未知", "二十多岁女性，声音自然清楚，语速中等，平实叙述");
+
+        STYLE_TAG.put("幼儿女性", "(稚嫩)");
+        STYLE_TAG.put("幼儿男性", "(稚嫩 正太音)");
+        STYLE_TAG.put("非角色", "(活泼)");
     }
-    private static final String NARRATOR_VOICE = "白桦";   // 旁白
-    private static final String DEFAULT_DIALOGUE_VOICE = "冰糖";
+    /** 旁白：固定内置预置音色「冰糖」，全局统一 */
+    private static final String NARRATOR_VOICE = "冰糖";
+    /** 旁白固定走预置 TTS 模型；只有对话分类结果才可能走 voicedesign */
+    private static final String DEFAULT_VOICE_LABEL = "未知";
 
     private static TtsService instance;
     private static Listener listener;
@@ -315,7 +323,9 @@ public final class TtsService extends Service {
         final boolean[] done = segDoneFlags.get(seg);
         try {
             String text = segTexts.get(seg);
-            // 选择音色：句内若含引号对话，用分类模型判说话人；否则用旁白音色
+            // 选音色：
+            // - 段内没有引号（旁白）→ 固定内置「冰糖」，不切换
+            // - 段内含引号对话 → 模型判类别 → 按类别用文字定义音色（voicedesign）
             String voice = NARRATOR_VOICE, design = null, model = MODEL;
             String qtext = extractQuote(text);
             if (qtext != null) {
@@ -326,9 +336,11 @@ public final class TtsService extends Service {
                 }
                 String label = r == null ? DEFAULT_VOICE_LABEL : r.label;
                 if (r != null && "non_dialogue".equals(r.quoteClass)) label = "非角色";
-                if (PRESET_VOICE.containsKey(label)) voice = PRESET_VOICE.get(label);
-                else if (DESIGN_VOICE.containsKey(label)) { design = DESIGN_VOICE.get(label); model = MODEL_DESIGN; }
-                else voice = DEFAULT_DIALOGUE_VOICE;
+                design = DESIGN_VOICE.get(label);
+                if (design == null) design = DESIGN_VOICE.get("未知");
+                model = MODEL_DESIGN;
+                String tag = STYLE_TAG.get(label);
+                if (tag != null) text = tag + text;
             }
             fetchStream(text, model, voice, design, q);
         } catch (Throwable e) {
@@ -337,8 +349,6 @@ public final class TtsService extends Service {
             done[0] = true;
         }
     }
-
-    private static final String DEFAULT_VOICE_LABEL = "青年女性";
 
     /** 段落上下文（用于分类模型输入）：提交文本中该段所在的行。 */
     private String paragraphAround(int start, int segLen) {

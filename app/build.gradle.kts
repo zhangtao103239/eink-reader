@@ -14,8 +14,8 @@ android {
         applicationId = "dev.zht.einkreader"
         minSdk = 28
         targetSdk = 34
-        versionCode = 23
-        versionName = "2.1.1-tts"
+        versionCode = 25
+        versionName = "2.2.1-tts"
     }
 
     signingConfigs {
