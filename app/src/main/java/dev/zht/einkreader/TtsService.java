@@ -105,11 +105,12 @@ public final class TtsService extends Service {
         String text;
         int start;         // 提交文本内的起始字符偏移
         boolean dialogue;  // true=引号内对话（分类+voicedesign），false=旁白（固定冰糖）
-        String label;
+        String label;      // 预分类结果
+        boolean narratorRead; // 分类为"非角色"→ 不换音色，合回旁白
     }
 
-    private List<Unit> units = new ArrayList<>();
-    private int unitCount = 0;
+    private volatile List<Unit> units = new ArrayList<>();
+    private volatile int unitCount = 0;
     private final ArrayList<LinkedBlockingQueue<byte[]>> segQueues = new ArrayList<>();
     private final ArrayList<boolean[]> segDoneFlags = new ArrayList<>();
 
@@ -156,7 +157,7 @@ public final class TtsService extends Service {
 
     // ---------------- 对外操作 ----------------
 
-    private void start(String text, int baseOffset) {
+    private void start(final String text, final int baseOffset) {
         reportedText = text;
         reportedBase = baseOffset;
         reportedOffset = 0;
@@ -169,12 +170,29 @@ public final class TtsService extends Service {
         spoken = false;
         segQueues.clear();
         segDoneFlags.clear();
-
-        // 先在整章文本上按引号拆成 旁白/对话 单元（避免跨段引号被切断），再对超长单元按句末切分
         units = new ArrayList<>();
-        splitByQuote(text, 0, text.length(), units);
-        List<Unit> fine = new ArrayList<>();
-        for (Unit u : units) {
+        unitCount = 0;
+
+        setState(S_WORKING);
+        startForeground(NOTIF_ID, buildNotif());
+        updateNotif();
+        if (Prefs.bgmOn()) BgmPlayer.start(this);
+
+        // 切分 + 预分类都在后台线程做（避免阻塞主线程）
+        new Thread(new Runnable() {
+            @Override public void run() { prepareAndPlay(text); }
+        }, "tts-prepare").start();
+    }
+
+    /** 后台线程：切分 → 分类（判定非角色/短引号）→ 合并旁白 → 起预取与播放 */
+    private void prepareAndPlay(String text) {
+        if (cancelled) return;
+        // 1) 按引号拆（引号内 < 3 字不拆）
+        List<Unit> raw = new ArrayList<>();
+        splitByQuote(text, 0, text.length(), raw);
+        // 2) 超长单元按句末切
+        List<Unit> split = new ArrayList<>();
+        for (Unit u : raw) {
             if (u.text.length() > MAX_SEG) {
                 List<int[]> parts = splitSpans(u.text, MAX_SEG);
                 for (int[] sp : parts) {
@@ -182,29 +200,76 @@ public final class TtsService extends Service {
                     n.text = u.text.substring(sp[0], sp[1]);
                     n.start = u.start + sp[0];
                     n.dialogue = u.dialogue;
-                    fine.add(n);
+                    split.add(n);
                 }
             } else {
-                fine.add(u);
+                split.add(u);
             }
         }
-        units = fine;
-        unitCount = units.size();
-        for (int i = 0; i < unitCount; i++) {
-            segQueues.add(new LinkedBlockingQueue<byte[]>());
-            segDoneFlags.add(new boolean[]{false});
+        // 3) 预分类：非角色 → 合回旁白（旁白一路念到尾，不换音色）
+        VoiceClassifier vc = VoiceClassifier.get(getApplicationContext());
+        for (Unit u : split) {
+            if (!u.dialogue) continue;
+            if (cancelled) return;
+            VoiceClassifier.Result r = vc == null ? null : vc.classify(paragraphAround(u.start, u.text.length()), u.text);
+            if (r == null || r.conf < CONF_FALLBACK) {
+                u.label = DEFAULT_VOICE_LABEL;
+            } else if ("non_dialogue".equals(r.quoteClass)) {
+                u.label = "非角色";
+                u.narratorRead = true;
+            } else {
+                u.label = r.label;
+            }
         }
+        // 4) 合并相邻"旁白 + 非角色"单元（不超 MAX_SEG）
+        List<Unit> merged = new ArrayList<>();
+        Unit acc = null;
+        for (Unit u : split) {
+            boolean narr = !u.dialogue || u.narratorRead;
+            if (narr) {
+                if (acc == null) {
+                    acc = new Unit();
+                    acc.start = u.start;
+                    acc.text = u.text;
+                    acc.dialogue = false;
+                    acc.narratorRead = true;
+                } else if (u.start + u.text.length() - acc.start > MAX_SEG) {
+                    merged.add(acc);
+                    acc = new Unit();
+                    acc.start = u.start;
+                    acc.text = u.text;
+                    acc.dialogue = false;
+                    acc.narratorRead = true;
+                } else {
+                    acc.text = text.substring(acc.start, Math.min(u.start + u.text.length(), text.length()));
+                }
+            } else {
+                if (acc != null) { merged.add(acc); acc = null; }
+                merged.add(u);
+            }
+        }
+        if (acc != null) merged.add(acc);
+        if (cancelled) return;
 
-        setState(S_WORKING);
-        startForeground(NOTIF_ID, buildNotif());
-        updateNotif();
-        if (Prefs.bgmOn()) BgmPlayer.start(this);
-
+        synchronized (this) {
+            units = merged;
+            unitCount = merged.size();
+            segQueues.clear();
+            segDoneFlags.clear();
+            for (int i = 0; i < unitCount; i++) {
+                segQueues.add(new LinkedBlockingQueue<byte[]>());
+                segDoneFlags.add(new boolean[]{false});
+            }
+        }
+        if (unitCount == 0) { main.post(stopSelfRunnable); return; }
         for (int i = 0; i < Math.min(PREFETCH, unitCount); i++) startFetcher(i);
-
         consumer = new Thread(new Runnable() { @Override public void run() { playLoop(); } }, "tts-play");
         consumer.start();
     }
+
+    private final Runnable stopSelfRunnable = new Runnable() {
+        @Override public void run() { stopAll(false); }
+    };
 
     void pause() {
         if (state != S_SPEAKING && state != S_WORKING) return;
@@ -323,16 +388,26 @@ public final class TtsService extends Service {
         return merged;
     }
 
-    /** 把 [from,to) 按引号拆成朗读单元：引号外→旁白；引号内→对话（不含引号符号）。 */
+    /** 把 [from,to) 按引号拆成朗读单元：引号外→旁白；引号内→对话（不含引号符号）。
+     *  引号内少于 3 个字（拟声词、单字应答等）不拆，整段按旁白念（引号保留在文本里）。 */
     static void splitByQuote(String text, int from, int to, List<Unit> out) {
         int i = from, narrStart = from;
         while (i < to) {
             if (text.charAt(i) == '\u201c') {
                 int close = text.indexOf('\u201d', i + 1);
                 if (close < 0 || close >= to) { i++; continue; }
-                if (i > narrStart) addUnit(out, text, narrStart, i, false);
                 int qa = i + 1, qb = close;
-                if (qb > qa) addUnit(out, text, qa, qb, true);
+                int qlen = qb - qa;
+                // 太短的引号内容：不拆，跳过（继续当旁白文本的一部分）
+                while (qb > qa && Character.isWhitespace(text.charAt(qa))) qa++;
+                while (qb > qa && Character.isWhitespace(text.charAt(qb - 1))) qb--;
+                qlen = qb - qa;
+                if (qlen < 3) {
+                    i = close + 1;   // 不切分，narrStart 保持不变
+                    continue;
+                }
+                if (i > narrStart) addUnit(out, text, narrStart, i, false);
+                addUnit(out, text, qa, qb, true);
                 i = close + 1;
                 narrStart = i;
             } else {
@@ -373,24 +448,9 @@ public final class TtsService extends Service {
             String voice = NARRATOR_VOICE, design = null, model = MODEL;
             String userMsg = null;
             if (u.dialogue) {
-                // 用整段上下文（引号外文字也在内）做分类输入
-                VoiceClassifier vc = VoiceClassifier.get(getApplicationContext());
-                VoiceClassifier.Result r = null;
-                if (vc != null) {
-                    r = vc.classify(paragraphAround(u.start, u.text.length()), text);
-                }
-                String label;
-                if (r == null || r.conf < CONF_FALLBACK) {
-                    // 模型置信度太低 → 视作"未识别"，兜底男声
-                    label = DEFAULT_VOICE_LABEL;
-                } else {
-                    label = r.label;
-                    if ("non_dialogue".equals(r.quoteClass)) label = "非角色";
-                }
-                u.label = label;
+                String label = u.label == null ? DEFAULT_VOICE_LABEL : u.label;
                 String preset = PRESET_VOICE.get(label);
                 if (preset != null) {
-                    // 预置音色：彼此差异大、稳定，且能更准确地带出性别年龄
                     voice = preset;
                     design = null;
                     model = MODEL;
@@ -398,7 +458,6 @@ public final class TtsService extends Service {
                     design = DESIGN_VOICE.get(label);
                     if (design == null) design = DESIGN_VOICE.get(label = "未知");
                     model = MODEL_DESIGN;
-                    // 把引号外的场景（整段内容）作为场景引导塞进 user 指令
                     String ctx = contextSnippet(u.start, u.text.length());
                     userMsg = design + (ctx.isEmpty() ? "" : "。场景：" + ctx + "。请贴合这个场景的氛围与语气来演绎这句话");
                     String tag = STYLE_TAG.get(label);
