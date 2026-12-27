@@ -79,10 +79,21 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             syncPageToGlobalOffset(TtsService.reportedBase + localOffset);
         }
         @Override public void onAllDone() {
-            if (ttsStatus != null) ttsStatus.setText("听书：本章读完");
-            updateTtsButtons(TtsService.S_IDLE);
-            reading = false;
-            autoAdvance = false;
+            // 本章读完 → 自动续下一章（只有用户手动停止才会中断）
+            if (!autoAdvance) {
+                if (ttsStatus != null) ttsStatus.setText("听书：本章读完");
+                updateTtsButtons(TtsService.S_IDLE);
+                return;
+            }
+            if (curChapter + 1 < chapters.size()) {
+                openChapter(curChapter + 1, 0);
+                startReadCurrentPage(true);
+            } else {
+                autoAdvance = false;
+                if (ttsStatus != null) ttsStatus.setText("听书：全书已读完");
+                updateTtsButtons(TtsService.S_IDLE);
+                toast("全书读完了");
+            }
         }
         @Override public void onError(final String msg) {
             if (ttsStatus != null) ttsStatus.setText("听书：失败（" + msg + "）");
@@ -653,6 +664,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         reading = false;
         Intent it = new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP);
         startService(it);
+        BgmPlayer.stop();
         updateTtsButtons(TtsService.S_IDLE);
         if (ttsStatus != null) ttsStatus.setText("听书：已停止");
     }

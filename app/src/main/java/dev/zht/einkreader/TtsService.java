@@ -64,18 +64,22 @@ public final class TtsService extends Service {
     private static final int MAX_SEG = 100;      // 单个朗读单元最长字数
     private static final int PREFETCH = 3;       // 同时预取的单元数
 
-    // 音量：旁白固定预置音色「冰糖」（全局统一），对话用 voicedesign 按类别文字定义音色
+    // 音色表：
+    // - 旁白：固定预置音色「冰糖」（全局统一）
+    // - 每个对话类别：优先用预置音色保证彼此"明显不同"，预置没有的类别用 voicedesign 文字定义
+    private static final Map<String, String> PRESET_VOICE = new HashMap<>();
     private static final Map<String, String> DESIGN_VOICE = new HashMap<>();
     private static final Map<String, String> STYLE_TAG = new HashMap<>();
     static {
-        DESIGN_VOICE.put("青年男性", "二十五岁左右的年轻男性，声音清爽干净、略带厚度，语速中等，自如有朝气");
-        DESIGN_VOICE.put("青年女性", "二十岁出头的年轻女性，声音清亮柔和，语速中等，细腻自然");
-        DESIGN_VOICE.put("老年男性", "六十多岁的老者，嗓音低沉沙哑、略带沧桑，语速偏慢，稳重");
+        PRESET_VOICE.put("青年男性", "苏打");
+        PRESET_VOICE.put("青年女性", "茉莉");
+        PRESET_VOICE.put("老年男性", "白桦");
+
         DESIGN_VOICE.put("老年女性", "六十多岁的老太太，声音温和慈祥略带沙哑，语速偏慢，有岁月感");
         DESIGN_VOICE.put("幼儿女性", "六七岁小女孩，声音稚嫩清脆，语速稍快，带点奶音");
         DESIGN_VOICE.put("幼儿男性", "六七岁小男孩，声音稚嫩清脆，语速稍快，活泼");
         DESIGN_VOICE.put("非角色", "绘声绘色的讲述者，语速中等，语气略带起伏，像在讲一个故事");
-        DESIGN_VOICE.put("未知", "二十多岁女性，声音自然清楚，语速中等，平实叙述");
+        DESIGN_VOICE.put("未知", "四十五岁左右的中年男性，声音低沉、略显粗犷沙哑，语速中等，与旁白的女声明显不同");
 
         STYLE_TAG.put("幼儿女性", "(稚嫩)");
         STYLE_TAG.put("幼儿男性", "(稚嫩 正太音)");
@@ -111,8 +115,6 @@ public final class TtsService extends Service {
     private Thread consumer;
     private final List<Thread> fetchers = new ArrayList<>();
     private AudioTrack track;
-    private BgmPlayer bgm;
-    private boolean bgmWanted;
     private String apiKey;
 
     static TtsService get() { return instance; }
@@ -125,7 +127,6 @@ public final class TtsService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
-        bgm = new BgmPlayer();
         createChannel();
     }
 
@@ -145,7 +146,6 @@ public final class TtsService extends Service {
     @Override public void onDestroy() {
         cancelled = true;
         stopAudio();
-        if (bgm != null) bgm.release();
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -179,7 +179,7 @@ public final class TtsService extends Service {
         setState(S_WORKING);
         startForeground(NOTIF_ID, buildNotif());
         updateNotif();
-        if (Prefs.bgmOn()) { bgm.start(this); bgmWanted = true; }
+        if (Prefs.bgmOn()) BgmPlayer.start(this);
 
         for (int i = 0; i < Math.min(PREFETCH, unitCount); i++) startFetcher(i);
 
@@ -191,7 +191,6 @@ public final class TtsService extends Service {
         if (state != S_SPEAKING && state != S_WORKING) return;
         paused = true;
         if (track != null) { try { track.pause(); } catch (Throwable ignored) {} }
-        if (bgmWanted) bgm.pause();
         setState(S_PAUSED);
         updateNotif();
     }
@@ -200,7 +199,6 @@ public final class TtsService extends Service {
         if (state != S_PAUSED) return;
         paused = false;
         if (spoken && track != null) { try { track.play(); } catch (Throwable ignored) {} }
-        if (bgmWanted) bgm.start(this);
         setState(spoken ? S_SPEAKING : S_WORKING);
         updateNotif();
     }
@@ -211,7 +209,6 @@ public final class TtsService extends Service {
         killFetchers();
         clearQueues();
         stopAudio();
-        if (bgmWanted) { bgm.stop(); bgmWanted = false; }
         if (consumer != null) {
             try { consumer.join(300); } catch (InterruptedException ignored) {}
             consumer = null;
@@ -370,14 +367,22 @@ public final class TtsService extends Service {
                 String label = r == null ? DEFAULT_VOICE_LABEL : r.label;
                 if (r != null && "non_dialogue".equals(r.quoteClass)) label = "非角色";
                 u.label = label;
-                design = DESIGN_VOICE.get(label);
-                if (design == null) design = DESIGN_VOICE.get(label = "未知");
-                model = MODEL_DESIGN;
-                // 把引号外的场景（整段内容）作为场景引导塞进 user 指令
-                String ctx = contextSnippet(u.start, u.text.length());
-                userMsg = design + (ctx.isEmpty() ? "" : "。场景：" + ctx + "。请贴合这个场景的氛围与语气来演绎这句话");
-                String tag = STYLE_TAG.get(label);
-                if (tag != null) text = tag + text;
+                String preset = PRESET_VOICE.get(label);
+                if (preset != null) {
+                    // 预置音色：彼此差异大、稳定，且能更准确地带出性别年龄
+                    voice = preset;
+                    design = null;
+                    model = MODEL;
+                } else {
+                    design = DESIGN_VOICE.get(label);
+                    if (design == null) design = DESIGN_VOICE.get(label = "未知");
+                    model = MODEL_DESIGN;
+                    // 把引号外的场景（整段内容）作为场景引导塞进 user 指令
+                    String ctx = contextSnippet(u.start, u.text.length());
+                    userMsg = design + (ctx.isEmpty() ? "" : "。场景：" + ctx + "。请贴合这个场景的氛围与语气来演绎这句话");
+                    String tag = STYLE_TAG.get(label);
+                    if (tag != null) text = tag + text;
+                }
             }
             fetchStream(text, model, voice, design, userMsg, q);
         } catch (Throwable e) {
@@ -510,6 +515,8 @@ public final class TtsService extends Service {
             tr.play();
 
             long totalFramesBefore = 0;
+            // 已播完的单元边界（帧数, 字符偏移）
+            final java.util.ArrayDeque<long[]> boundaries = new java.util.ArrayDeque<>();
             int lastProgressChar = -1;
 
             for (int seg = 0; seg < unitCount && !cancelled; seg++) {
@@ -522,6 +529,8 @@ public final class TtsService extends Service {
                     handlePause(tr);
                     if (paused) { sleepQuiet(40); continue; }
                     byte[] chunk = q.poll(60, TimeUnit.MILLISECONDS);
+                    // 先按播放头推进已完成的边界
+                    lastProgressChar = reportBoundaries(tr, boundaries, lastProgressChar);
                     if (chunk == null) {
                         if (done[0]) break;
                         continue;
@@ -540,18 +549,10 @@ public final class TtsService extends Service {
                         off += w;
                         segFramesWritten += w / 2;
                     }
-                    long playedTotal = tr.getPlaybackHeadPosition();
-                    int charOff = uu.start;
-                    if (segFramesWritten > 0 && playedTotal > totalFramesBefore) {
-                        float frac = Math.min(1f, (playedTotal - totalFramesBefore) / (float) segFramesWritten);
-                        charOff = (int) (uu.start + frac * uu.text.length());
-                    }
-                    if (charOff != lastProgressChar) {
-                        postProgress(charOff);
-                        lastProgressChar = charOff;
-                    }
+                    lastProgressChar = reportBoundaries(tr, boundaries, lastProgressChar);
                 }
                 totalFramesBefore += segFramesWritten;
+                boundaries.add(new long[]{totalFramesBefore, uu.start + uu.text.length()});
             }
 
             if (!cancelled) {
@@ -559,8 +560,10 @@ public final class TtsService extends Service {
                 while (!cancelled && track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
                         && System.currentTimeMillis() < deadline) {
                     sleepQuiet(40);
+                    lastProgressChar = reportBoundaries(track, boundaries, lastProgressChar);
                     if (track != null && track.getPlaybackHeadPosition() >= totalFramesBefore) break;
                 }
+                lastProgressChar = reportBoundaries(track, boundaries, lastProgressChar);
             }
             try { if (track != null) { track.stop(); track.release(); } } catch (Throwable ignored) {}
             track = null;
@@ -574,6 +577,21 @@ public final class TtsService extends Service {
         } catch (Throwable e) {
             if (!cancelled) fail(e);
         }
+    }
+
+    /** 只有当播放头越过某个单元的末尾帧数时，才回报该单元的末尾字符偏移（保证读完再翻页） */
+    private int reportBoundaries(AudioTrack tr, java.util.ArrayDeque<long[]> boundaries, int last) {
+        long head = tr == null ? 0 : tr.getPlaybackHeadPosition();
+        int out = last;
+        while (!boundaries.isEmpty() && boundaries.peekFirst()[0] <= head) {
+            long[] b = boundaries.pollFirst();
+            int off = (int) b[1];
+            if (off != out) {
+                postProgress(off);
+                out = off;
+            }
+        }
+        return out;
     }
 
     private void handlePause(AudioTrack tr) {
