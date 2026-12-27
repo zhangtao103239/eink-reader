@@ -27,6 +27,11 @@ final class Paginator {
         }
     }
 
+    /** 不能出现在行首的标点（句末/收尾类） */
+    private static final String CLOSING = "、。，．！？：；）】」』》〉”’…％‰,.;:!?)]}\"'";
+    /** 不能出现在行尾的标点（开头/引出类） */
+    private static final String OPENING = "（【「『《〈“‘([{";
+
     private Paginator() {}
 
     static PageLayout build(String raw, TextPaint paint, int width, int height, boolean indent, float lineMult) {
@@ -52,8 +57,14 @@ final class Paginator {
                     map.add(s);
                 }
                 for (int i = s; i < e; i++) {
-                    sb.append(raw.charAt(i));
+                    char c = raw.charAt(i);
+                    // 行首禁则放开：句末标点前插入零宽空格（U+200B），允许标点另起一行，
+                    // 这样上一行可以排满，不会被“标点不能打头”的规则硬挤短。
+                    if (CLOSING.indexOf(c) >= 0) { sb.append('\u200B'); map.add(i); }
+                    sb.append(c);
                     map.add(i);
+                    // 行末禁则放开：开括号/开引号后插入零宽空格，允许它留在行尾。
+                    if (OPENING.indexOf(c) >= 0) { sb.append('\u200B'); map.add(i); }
                 }
             }
             if (nl < 0) break;
