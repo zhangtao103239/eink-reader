@@ -66,6 +66,8 @@ app/src/main/java/dev/zht/einkreader/
 - **并发预取**：同时开 2 个 fetch 线程（保持 2 段预取），保证"读完当前句之前下一句请求已发出"，播放不卡顿。
 - **内嵌分类模型**：`VoiceClassifier.java` 用 ONNX Runtime（onnxruntime-android 1.20.0）加载 `assets/tts/model_int8.onnx`（MiniRBT-H256 多任务 int8 量化，10.7MB）+ `vocab.txt`，按 `predict.py` 相同输入模板（【“……”】整段 + 目标引文）分类；**实测 torch 与 onnx 输出最大偏差 2.4e-7，int8 与 fp32 概率差 ≤0.014**。
 - **按类别选音色**：**旁白（不含引号的句子）固定用内置预置音色「冰糖」，全局统一不切换**；含引号对话句用分类模型判类别后，全部走 `mimo-v2.5-tts-voicedesign` 用文字定义音色（青年男/女、老年男/女、幼儿男/女、非角色、未知各一段描述，幼儿额外加 `(稚嫩)` `(稚嫩 正太音)` 风格标签，非角色加 `(活泼)`）。
+- **按引号拆朗读单元（v2.3.0）**：先按句末标点/长度切 span，再把每个 span 按 `“…”` 拆成单元——引号**内**（不含引号符号）→ 对话单元，走分类模型 + voicedesign 音色；引号**外**（叙述、说话人提示）→ 旁白单元，固定「冰糖」。分类模型仍用**整段含引号外上下文**（与 `predict.py` 训练模板一致）；同时把引号外的段落文字作为「场景」塞进 voicedesign 的 user 指令里。
+- **并发预取 3 段**：`PREFETCH = 3`，播放到第 i 段时补发第 i+3 段，播放不卡。
 - **按段落开头读**：`trimToSentenceStart()` 若页首是上一页句子的残句，会跳到第一个句末标点后开始，不从半句读起。
 - **背景音乐**：`BgmPlayer.java` 循环播放内置纯音乐 `res/raw/bgm_loop.mp3` —— 《天空之城》配乐（用户从爱给网下载，MP3 22.05kHz 立体声 64kbps 160 秒 1.2MB，个人自用；商用需自行确认授权），音量 0.16 铺底；设置里可开关「听书时播放背景音乐」。播放/暂停/停止与朗读联动；退出阅读页（onPause）一并停止。替换：把新文件放 `res/raw/bgm_loop.{m4a,mp3,wav}` 并保持 `R.raw.bgm_loop` 引用即可。
 - **API Key 由用户自己填写**：设置面板新增输入框 + 「保存 API Key」，存 `SharedPreferences`（`Prefs.ttsKey()`）；未填写时点「从本页播放」会提示并跳设置面板。**App 内不内置任何 Key**。

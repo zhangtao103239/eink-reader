@@ -34,7 +34,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /** 听书后台服务：MiMo TTS 流式朗读 + 内置 BGM。
- *  接受"整章"文本（不是单页），按句切段流式播放，并回报朗读进度（字符偏移）供界面自动翻页。 */
+ *  提交的是"整章剩余文本"，内部按【引号内 → 对话音色】【引号外 → 旁白音色】拆成朗读单元，
+ *  并按字符进度回报，供界面自动翻页。 */
 public final class TtsService extends Service {
     static final String ACTION_START = "dev.zht.einkreader.tts.START";
     static final String ACTION_PAUSE = "dev.zht.einkreader.tts.PAUSE";
@@ -49,9 +50,9 @@ public final class TtsService extends Service {
 
     interface Listener {
         void onState(int state);
-        /** 朗读到第 offset 个字符（提交文本内的偏移） */
+        /** 朗读到第 offset 个字符（提交文本内偏移） */
         void onProgress(int localOffset);
-        /** 一批文本（一章）读完 */
+        /** 整章读完 */
         void onAllDone();
         void onError(String msg);
     }
@@ -60,11 +61,10 @@ public final class TtsService extends Service {
     private static final String MODEL = "mimo-v2.5-tts";
     private static final String MODEL_DESIGN = "mimo-v2.5-tts-voicedesign";
     private static final int SR = 24000;
-    private static final int MAX_SEG = 100;
+    private static final int MAX_SEG = 100;      // 单个朗读单元最长字数
+    private static final int PREFETCH = 3;       // 同时预取的单元数
 
-    // 音色表：
-    // - 旁白：固定用内置预置音色「冰糖」，全局统一，不参与分类
-    // - 其他类别：用 mimo-v2.5-tts-voicedesign 文字定义音色（每类一段描述）
+    // 音量：旁白固定预置音色「冰糖」（全局统一），对话用 voicedesign 按类别文字定义音色
     private static final Map<String, String> DESIGN_VOICE = new HashMap<>();
     private static final Map<String, String> STYLE_TAG = new HashMap<>();
     static {
@@ -81,9 +81,7 @@ public final class TtsService extends Service {
         STYLE_TAG.put("幼儿男性", "(稚嫩 正太音)");
         STYLE_TAG.put("非角色", "(活泼)");
     }
-    /** 旁白：固定内置预置音色「冰糖」，全局统一 */
     private static final String NARRATOR_VOICE = "冰糖";
-    /** 旁白固定走预置 TTS 模型；只有对话分类结果才可能走 voicedesign */
     private static final String DEFAULT_VOICE_LABEL = "未知";
 
     private static TtsService instance;
@@ -93,21 +91,29 @@ public final class TtsService extends Service {
     private static int reportedOffset = -1;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+
+    /** 朗读单元：旁白 或 引号内对话 */
+    static final class Unit {
+        String text;
+        int start;         // 提交文本内的起始字符偏移
+        boolean dialogue;  // true=引号内对话（分类+voicedesign），false=旁白（固定冰糖）
+        String label;
+    }
+
+    private List<Unit> units = new ArrayList<>();
+    private int unitCount = 0;
     private final ArrayList<LinkedBlockingQueue<byte[]>> segQueues = new ArrayList<>();
     private final ArrayList<boolean[]> segDoneFlags = new ArrayList<>();
 
     private volatile boolean cancelled = true;
     private volatile boolean paused, spoken, error;
     private volatile int state = S_IDLE;
-    private volatile int segCount = 0;
     private Thread consumer;
     private final List<Thread> fetchers = new ArrayList<>();
     private AudioTrack track;
     private BgmPlayer bgm;
     private boolean bgmWanted;
     private String apiKey;
-    private List<String> segTexts;
-    private int[] segStart;
 
     static TtsService get() { return instance; }
     static void setListener(Listener l) { listener = l; }
@@ -160,27 +166,22 @@ public final class TtsService extends Service {
         segQueues.clear();
         segDoneFlags.clear();
 
-        // 切段：记住每段在提交文本里的起始字符位置（用于进度回报）
+        // 先按句末标点/长度切 span，再把每个 span 按引号拆成 旁白/对话 单元
+        units = new ArrayList<>();
         List<int[]> spans = splitSpans(text, MAX_SEG);
-        segTexts = new ArrayList<>();
-        segStart = new int[spans.size()];
-        for (int i = 0; i < spans.size(); i++) {
-            int[] s = spans.get(i);
-            segTexts.add(text.substring(s[0], s[1]));
-            segStart[i] = s[0];
+        for (int[] sp : spans) splitByQuote(text, sp[0], sp[1], units);
+        unitCount = units.size();
+        for (int i = 0; i < unitCount; i++) {
             segQueues.add(new LinkedBlockingQueue<byte[]>());
             segDoneFlags.add(new boolean[]{false});
         }
-        segCount = spans.size();
 
         setState(S_WORKING);
         startForeground(NOTIF_ID, buildNotif());
         updateNotif();
         if (Prefs.bgmOn()) { bgm.start(this); bgmWanted = true; }
 
-        // 预取：同时开 2 个段请求，保证下一段在播完当前段之前就已到达
-        startFetcher(0);
-        if (segCount > 1) startFetcher(1);
+        for (int i = 0; i < Math.min(PREFETCH, unitCount); i++) startFetcher(i);
 
         consumer = new Thread(new Runnable() { @Override public void run() { playLoop(); } }, "tts-play");
         consumer.start();
@@ -265,37 +266,33 @@ public final class TtsService extends Service {
         main.post(new Runnable() { @Override public void run() { stopAll(false); } });
     }
 
-    // ---------------- 切段 ----------------
+    // ---------------- 切分 ----------------
 
-    /** 返回 [start,end) 段，每段尽量在句末标点结束，长度接近但不超过 maxLen。 */
+    /** 按句末标点/长度切成 [start,end) 段，每段尽量在句末结束且不超过 maxLen。 */
     static List<int[]> splitSpans(String text, int maxLen) {
         List<int[]> out = new ArrayList<>();
-        if (text == null) return out;
-        String t = text.replace('\r', ' ').replace('\n', ' ').replace("\u3000", " ");
-        int n = t.length();
+        if (text == null || text.isEmpty()) return out;
+        int n = text.length();
         int start = 0;
         while (start < n) {
-            // 跳过空白
-            while (start < n && Character.isWhitespace(t.charAt(start))) start++;
+            while (start < n && Character.isWhitespace(text.charAt(start))) start++;
             if (start >= n) break;
             int end = Math.min(n, start + maxLen);
             if (end < n) {
-                // 在 [start, end] 里找最后一个句末标点（至少读到 12 字）
                 int cut = -1;
                 for (int i = end - 1; i >= start + 12; i--) {
-                    char ch = t.charAt(i);
-                    if ("。！？!?…；;”\"".indexOf(ch) >= 0) { cut = i + 1; break; }
+                    char ch = text.charAt(i);
+                    if ("。！？!?…；;\"".indexOf(ch) >= 0) { cut = i + 1; break; }
                 }
                 if (cut > start) end = cut;
             }
-            // 去掉尾部空白
             int e2 = end;
-            while (e2 > start && Character.isWhitespace(t.charAt(e2 - 1))) e2--;
+            while (e2 > start && Character.isWhitespace(text.charAt(e2 - 1))) e2--;
             if (e2 > start) out.add(new int[]{start, e2});
             start = end;
         }
+        // 合并相邻短段
         if (out.isEmpty()) return out;
-        // 合并相邻过短段（<= maxLen 且相邻段总长 <= maxLen）
         List<int[]> merged = new ArrayList<>();
         int[] cur = out.get(0);
         for (int i = 1; i < out.size(); i++) {
@@ -307,10 +304,47 @@ public final class TtsService extends Service {
         return merged;
     }
 
+    /** 把 [from,to) 按引号拆成朗读单元：引号外→旁白；引号内→对话（不含引号符号）。 */
+    static void splitByQuote(String text, int from, int to, List<Unit> out) {
+        int i = from, narrStart = from;
+        while (i < to) {
+            if (text.charAt(i) == '\u201c') {
+                int close = text.indexOf('\u201d', i + 1);
+                if (close < 0 || close >= to) { i++; continue; }
+                if (i > narrStart) addUnit(out, text, narrStart, i, false);
+                int qa = i + 1, qb = close;
+                if (qb > qa) {
+                    if (qb - qa > MAX_SEG) {
+                        List<int[]> parts = splitSpans(text.substring(qa, qb), MAX_SEG);
+                        for (int[] p : parts) addUnit(out, text, qa + p[0], qa + p[1], true);
+                    } else {
+                        addUnit(out, text, qa, qb, true);
+                    }
+                }
+                i = close + 1;
+                narrStart = i;
+            } else {
+                i++;
+            }
+        }
+        if (to > narrStart) addUnit(out, text, narrStart, to, false);
+    }
+
+    private static void addUnit(List<Unit> out, String text, int a, int b, boolean dialogue) {
+        while (a < b && Character.isWhitespace(text.charAt(a))) a++;
+        while (b > a && Character.isWhitespace(text.charAt(b - 1))) b--;
+        if (b <= a) return;
+        Unit u = new Unit();
+        u.text = text.substring(a, b);
+        u.start = a;
+        u.dialogue = dialogue;
+        out.add(u);
+    }
+
     // ---------------- 取音频 ----------------
 
     private void startFetcher(final int seg) {
-        if (seg >= segCount) return;
+        if (seg >= unitCount) return;
         Thread t = new Thread(new Runnable() {
             @Override public void run() { fetchSegment(seg); }
         }, "tts-fetch-" + seg);
@@ -322,27 +356,30 @@ public final class TtsService extends Service {
         final LinkedBlockingQueue<byte[]> q = segQueues.get(seg);
         final boolean[] done = segDoneFlags.get(seg);
         try {
-            String text = segTexts.get(seg);
-            // 选音色：
-            // - 段内没有引号（旁白）→ 固定内置「冰糖」，不切换
-            // - 段内含引号对话 → 模型判类别 → 按类别用文字定义音色（voicedesign）
+            Unit u = units.get(seg);
+            String text = u.text;
             String voice = NARRATOR_VOICE, design = null, model = MODEL;
-            String qtext = extractQuote(text);
-            if (qtext != null) {
+            String userMsg = null;
+            if (u.dialogue) {
+                // 用整段上下文（引号外文字也在内）做分类输入
                 VoiceClassifier vc = VoiceClassifier.get(getApplicationContext());
                 VoiceClassifier.Result r = null;
                 if (vc != null) {
-                    r = vc.classify(paragraphAround(segStart[seg], text.length()), qtext);
+                    r = vc.classify(paragraphAround(u.start, u.text.length()), text);
                 }
                 String label = r == null ? DEFAULT_VOICE_LABEL : r.label;
                 if (r != null && "non_dialogue".equals(r.quoteClass)) label = "非角色";
+                u.label = label;
                 design = DESIGN_VOICE.get(label);
-                if (design == null) design = DESIGN_VOICE.get("未知");
+                if (design == null) design = DESIGN_VOICE.get(label = "未知");
                 model = MODEL_DESIGN;
+                // 把引号外的场景（整段内容）作为场景引导塞进 user 指令
+                String ctx = contextSnippet(u.start, u.text.length());
+                userMsg = design + (ctx.isEmpty() ? "" : "。场景：" + ctx + "。请贴合这个场景的氛围与语气来演绎这句话");
                 String tag = STYLE_TAG.get(label);
                 if (tag != null) text = tag + text;
             }
-            fetchStream(text, model, voice, design, q);
+            fetchStream(text, model, voice, design, userMsg, q);
         } catch (Throwable e) {
             if (!cancelled) fail(e);
         } finally {
@@ -350,36 +387,37 @@ public final class TtsService extends Service {
         }
     }
 
-    /** 段落上下文（用于分类模型输入）：提交文本中该段所在的行。 */
+    /** 该段所在整段文字（用于分类模型输入 / 场景引导） */
     private String paragraphAround(int start, int segLen) {
         String t = reportedText == null ? "" : reportedText;
-        int a = start, b = Math.min(t.length(), start + segLen);
+        int a = Math.max(0, Math.min(start, t.length()));
+        int b = Math.min(t.length(), start + segLen);
         while (a > 0 && t.charAt(a - 1) != '\n') a--;
         while (b < t.length() && t.charAt(b) != '\n') b++;
         return t.substring(a, b);
     }
 
-    private static String extractQuote(String seg) {
-        int a = seg.indexOf('“');
-        if (a < 0) return null;
-        int b = seg.indexOf('”', a + 1);
-        if (b < 0) return null;
-        String q = seg.substring(a + 1, b).trim();
-        return q.isEmpty() ? null : q;
+    /** 场景引导文本：所在段落，去掉引文本身，截断到 120 字 */
+    private String contextSnippet(int start, int segLen) {
+        String p = paragraphAround(start, segLen);
+        p = p.replace("\n", " ").replace("\r", " ").replace("\u3000", " ")
+             .replace("\u201c", "").replace("\u201d", "").trim();
+        if (p.length() > 120) p = p.substring(0, 120);
+        return p;
     }
 
     private void fetchStream(String text, String model, String voice, String design,
-                             LinkedBlockingQueue<byte[]> q) throws Exception {
+                             String userMsg, LinkedBlockingQueue<byte[]> q) throws Exception {
         JSONArray msgs = new JSONArray();
         JSONObject audio = new JSONObject();
         audio.put("format", "pcm16");
         if (design != null) {
             JSONObject u = new JSONObject();
             u.put("role", "user");
-            u.put("content", design);
+            u.put("content", userMsg == null ? design : userMsg);
             msgs.put(u);
         } else {
-            audio.put("voice", voice == null ? "冰糖" : voice);
+            audio.put("voice", voice == null ? NARRATOR_VOICE : voice);
         }
         JSONObject m = new JSONObject();
         m.put("role", "assistant");
@@ -471,14 +509,14 @@ public final class TtsService extends Service {
             track = tr;
             tr.play();
 
-            long totalFramesBefore = 0;   // 之前所有段已写入的帧数
-            int lastProgressSeg = -1;
+            long totalFramesBefore = 0;
             int lastProgressChar = -1;
 
-            for (int seg = 0; seg < segCount && !cancelled; seg++) {
-                if (seg + 2 < segCount) startFetcher(seg + 2);   // 保持 2 段预取
+            for (int seg = 0; seg < unitCount && !cancelled; seg++) {
+                if (seg + PREFETCH < unitCount) startFetcher(seg + PREFETCH);
                 LinkedBlockingQueue<byte[]> q = segQueues.get(seg);
                 boolean[] done = segDoneFlags.get(seg);
+                Unit uu = units.get(seg);
                 long segFramesWritten = 0;
                 while (!cancelled) {
                     handlePause(tr);
@@ -486,9 +524,6 @@ public final class TtsService extends Service {
                     byte[] chunk = q.poll(60, TimeUnit.MILLISECONDS);
                     if (chunk == null) {
                         if (done[0]) break;
-                        if (state == S_WORKING && segFramesWritten == 0) {
-                            // 还在等第一块
-                        }
                         continue;
                     }
                     if (!spoken) {
@@ -505,13 +540,11 @@ public final class TtsService extends Service {
                         off += w;
                         segFramesWritten += w / 2;
                     }
-                    // 进度：已播放帧 → 字符偏移
                     long playedTotal = tr.getPlaybackHeadPosition();
-                    long curSegStartFrame = totalFramesBefore;
-                    int charOff = segStart[seg];
-                    if (segFramesWritten > 0 && playedTotal > curSegStartFrame) {
-                        float frac = Math.min(1f, (playedTotal - curSegStartFrame) / (float) segFramesWritten);
-                        charOff = (int) (segStart[seg] + frac * segTexts.get(seg).length());
+                    int charOff = uu.start;
+                    if (segFramesWritten > 0 && playedTotal > totalFramesBefore) {
+                        float frac = Math.min(1f, (playedTotal - totalFramesBefore) / (float) segFramesWritten);
+                        charOff = (int) (uu.start + frac * uu.text.length());
                     }
                     if (charOff != lastProgressChar) {
                         postProgress(charOff);
@@ -521,7 +554,6 @@ public final class TtsService extends Service {
                 totalFramesBefore += segFramesWritten;
             }
 
-            // 收尾：等缓冲播完
             if (!cancelled) {
                 long deadline = System.currentTimeMillis() + 15000;
                 while (!cancelled && track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
