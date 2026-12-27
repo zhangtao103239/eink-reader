@@ -74,12 +74,14 @@ public final class TtsService extends Service {
         PRESET_VOICE.put("青年男性", "苏打");
         PRESET_VOICE.put("青年女性", "茉莉");
         PRESET_VOICE.put("老年男性", "白桦");
+        // 模型没识别出来（低置信度 / 无法判定）→ 直接兜底男性预置音色，与旁白「冰糖」(女) 有明显性别差
+
 
         DESIGN_VOICE.put("老年女性", "六十多岁的老太太，声音温和慈祥略带沙哑，语速偏慢，有岁月感");
         DESIGN_VOICE.put("幼儿女性", "六七岁小女孩，声音稚嫩清脆，语速稍快，带点奶音");
         DESIGN_VOICE.put("幼儿男性", "六七岁小男孩，声音稚嫩清脆，语速稍快，活泼");
         DESIGN_VOICE.put("非角色", "绘声绘色的讲述者，语速中等，语气略带起伏，像在讲一个故事");
-        DESIGN_VOICE.put("未知", "四十五岁左右的中年男性，声音低沉、略显粗犷沙哑，语速中等，与旁白的女声明显不同");
+
 
         STYLE_TAG.put("幼儿女性", "(稚嫩)");
         STYLE_TAG.put("幼儿男性", "(稚嫩 正太音)");
@@ -87,6 +89,8 @@ public final class TtsService extends Service {
     }
     private static final String NARRATOR_VOICE = "冰糖";
     private static final String DEFAULT_VOICE_LABEL = "未知";
+    /** 置信度低于此值按「未识别」处理（兜底男声），避免低置信结果听起来像旁白 */
+    private static final float CONF_FALLBACK = 0.35f;
 
     private static TtsService instance;
     private static Listener listener;
@@ -166,10 +170,25 @@ public final class TtsService extends Service {
         segQueues.clear();
         segDoneFlags.clear();
 
-        // 先按句末标点/长度切 span，再把每个 span 按引号拆成 旁白/对话 单元
+        // 先在整章文本上按引号拆成 旁白/对话 单元（避免跨段引号被切断），再对超长单元按句末切分
         units = new ArrayList<>();
-        List<int[]> spans = splitSpans(text, MAX_SEG);
-        for (int[] sp : spans) splitByQuote(text, sp[0], sp[1], units);
+        splitByQuote(text, 0, text.length(), units);
+        List<Unit> fine = new ArrayList<>();
+        for (Unit u : units) {
+            if (u.text.length() > MAX_SEG) {
+                List<int[]> parts = splitSpans(u.text, MAX_SEG);
+                for (int[] sp : parts) {
+                    Unit n = new Unit();
+                    n.text = u.text.substring(sp[0], sp[1]);
+                    n.start = u.start + sp[0];
+                    n.dialogue = u.dialogue;
+                    fine.add(n);
+                }
+            } else {
+                fine.add(u);
+            }
+        }
+        units = fine;
         unitCount = units.size();
         for (int i = 0; i < unitCount; i++) {
             segQueues.add(new LinkedBlockingQueue<byte[]>());
@@ -313,14 +332,7 @@ public final class TtsService extends Service {
                 if (close < 0 || close >= to) { i++; continue; }
                 if (i > narrStart) addUnit(out, text, narrStart, i, false);
                 int qa = i + 1, qb = close;
-                if (qb > qa) {
-                    if (qb - qa > MAX_SEG) {
-                        List<int[]> parts = splitSpans(text.substring(qa, qb), MAX_SEG);
-                        for (int[] p : parts) addUnit(out, text, qa + p[0], qa + p[1], true);
-                    } else {
-                        addUnit(out, text, qa, qb, true);
-                    }
-                }
+                if (qb > qa) addUnit(out, text, qa, qb, true);
                 i = close + 1;
                 narrStart = i;
             } else {
@@ -367,8 +379,14 @@ public final class TtsService extends Service {
                 if (vc != null) {
                     r = vc.classify(paragraphAround(u.start, u.text.length()), text);
                 }
-                String label = r == null ? DEFAULT_VOICE_LABEL : r.label;
-                if (r != null && "non_dialogue".equals(r.quoteClass)) label = "非角色";
+                String label;
+                if (r == null || r.conf < CONF_FALLBACK) {
+                    // 模型置信度太低 → 视作"未识别"，兜底男声
+                    label = DEFAULT_VOICE_LABEL;
+                } else {
+                    label = r.label;
+                    if ("non_dialogue".equals(r.quoteClass)) label = "非角色";
+                }
                 u.label = label;
                 String preset = PRESET_VOICE.get(label);
                 if (preset != null) {
@@ -518,8 +536,6 @@ public final class TtsService extends Service {
             tr.play();
 
             long totalFramesBefore = 0;
-            // 已播完的单元边界（帧数, 字符偏移）
-            final java.util.ArrayDeque<long[]> boundaries = new java.util.ArrayDeque<>();
             int lastProgressChar = -1;
 
             for (int seg = 0; seg < unitCount && !cancelled; seg++) {
@@ -527,13 +543,13 @@ public final class TtsService extends Service {
                 LinkedBlockingQueue<byte[]> q = segQueues.get(seg);
                 boolean[] done = segDoneFlags.get(seg);
                 Unit uu = units.get(seg);
+                long unitStartFrame = totalFramesBefore;
                 long segFramesWritten = 0;
                 while (!cancelled) {
                     handlePause(tr);
                     if (paused) { sleepQuiet(40); continue; }
                     byte[] chunk = q.poll(60, TimeUnit.MILLISECONDS);
-                    // 先按播放头推进已完成的边界
-                    lastProgressChar = reportBoundaries(tr, boundaries, lastProgressChar);
+                    lastProgressChar = reportUnitProgress(tr, uu, unitStartFrame, segFramesWritten, lastProgressChar);
                     if (chunk == null) {
                         if (done[0]) break;
                         continue;
@@ -552,10 +568,12 @@ public final class TtsService extends Service {
                         off += w;
                         segFramesWritten += w / 2;
                     }
-                    lastProgressChar = reportBoundaries(tr, boundaries, lastProgressChar);
+                    lastProgressChar = reportUnitProgress(tr, uu, unitStartFrame, segFramesWritten, lastProgressChar);
                 }
                 totalFramesBefore += segFramesWritten;
-                boundaries.add(new long[]{totalFramesBefore, uu.start + uu.text.length()});
+                // 单元读完后，确保把该单元末尾偏移报出去
+                int endOff = uu.start + uu.text.length();
+                if (endOff != lastProgressChar) { postProgress(endOff); lastProgressChar = endOff; }
             }
 
             if (!cancelled) {
@@ -563,10 +581,8 @@ public final class TtsService extends Service {
                 while (!cancelled && track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
                         && System.currentTimeMillis() < deadline) {
                     sleepQuiet(40);
-                    lastProgressChar = reportBoundaries(track, boundaries, lastProgressChar);
                     if (track != null && track.getPlaybackHeadPosition() >= totalFramesBefore) break;
                 }
-                lastProgressChar = reportBoundaries(track, boundaries, lastProgressChar);
             }
             try { if (track != null) { track.stop(); track.release(); } } catch (Throwable ignored) {}
             track = null;
@@ -582,19 +598,18 @@ public final class TtsService extends Service {
         }
     }
 
-    /** 只有当播放头越过某个单元的末尾帧数时，才回报该单元的末尾字符偏移（保证读完再翻页） */
-    private int reportBoundaries(AudioTrack tr, java.util.ArrayDeque<long[]> boundaries, int last) {
-        long head = tr == null ? 0 : tr.getPlaybackHeadPosition();
-        int out = last;
-        while (!boundaries.isEmpty() && boundaries.peekFirst()[0] <= head) {
-            long[] b = boundaries.pollFirst();
-            int off = (int) b[1];
-            if (off != out) {
-                postProgress(off);
-                out = off;
-            }
+    /** 按"播放头"在单元内的真实播放比例回报字符偏移（不是写入量），读完最后一个字才到末尾 */
+    private int reportUnitProgress(AudioTrack tr, Unit uu, long unitStartFrame, long framesWritten, int last) {
+        if (tr == null || framesWritten <= 0) return last;
+        long head = tr.getPlaybackHeadPosition();
+        if (head <= unitStartFrame) return last;
+        float frac = Math.min(1f, (head - unitStartFrame) / (float) framesWritten);
+        int off = uu.start + (int) (frac * uu.text.length());
+        if (off > last) {
+            postProgress(off);
+            return off;
         }
-        return out;
+        return last;
     }
 
     private void handlePause(AudioTrack tr) {
