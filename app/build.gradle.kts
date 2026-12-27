@@ -8,11 +8,14 @@ android {
     buildToolsVersion = "34.0.0"
 
     defaultConfig {
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
         applicationId = "dev.zht.einkreader"
         minSdk = 28
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.9.1-tts"
+        versionCode = 21
+        versionName = "2.0.0-tts"
     }
 
     signingConfigs {
@@ -23,6 +26,10 @@ android {
             keyPassword = "android"
             enableV3Signing = true
         }
+    }
+
+    androidResources {
+        noCompress += listOf("onnx")
     }
 
     buildTypes {
@@ -43,4 +50,5 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

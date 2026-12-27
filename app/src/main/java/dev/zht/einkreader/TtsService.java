@@ -27,17 +27,21 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-/** 听书后台服务：MiMo TTS 流式朗读 + 内置 BGM，脱离阅读页也能继续播。 */
+/** 听书后台服务：MiMo TTS 流式朗读 + 内置 BGM。
+ *  接受"整章"文本（不是单页），按句切段流式播放，并回报朗读进度（字符偏移）供界面自动翻页。 */
 public final class TtsService extends Service {
     static final String ACTION_START = "dev.zht.einkreader.tts.START";
     static final String ACTION_PAUSE = "dev.zht.einkreader.tts.PAUSE";
     static final String ACTION_RESUME = "dev.zht.einkreader.tts.RESUME";
     static final String ACTION_STOP = "dev.zht.einkreader.tts.STOP";
     static final String EXTRA_TEXT = "text";
+    static final String EXTRA_BASE = "base";
 
     static final int S_IDLE = 0, S_WORKING = 1, S_SPEAKING = 2, S_PAUSED = 3;
     static final String CHANNEL_ID = "tts";
@@ -45,38 +49,64 @@ public final class TtsService extends Service {
 
     interface Listener {
         void onState(int state);
-        void onSegmentDone();     // 一段播完（用于自动翻页）
-        void onAllDone();         // 整批文本播完
+        /** 朗读到第 offset 个字符（提交文本内的偏移） */
+        void onProgress(int localOffset);
+        /** 一批文本（一章）读完 */
+        void onAllDone();
         void onError(String msg);
     }
 
     private static final String ENDPOINT = "https://api.xiaomimimo.com/v1/chat/completions";
     private static final String MODEL = "mimo-v2.5-tts";
-    private static final String VOICE = "冰糖";
+    private static final String MODEL_DESIGN = "mimo-v2.5-tts-voicedesign";
     private static final int SR = 24000;
-    private static final int MAX_SEG = 110;
+    private static final int MAX_SEG = 100;
+
+    // 类别 -> 预置音色（未列出者走 voicedesign）
+    private static final Map<String, String> PRESET_VOICE = new HashMap<>();
+    private static final Map<String, String> DESIGN_VOICE = new HashMap<>();
+    static {
+        PRESET_VOICE.put("青年男性", "苏打");
+        PRESET_VOICE.put("青年女性", "冰糖");
+        PRESET_VOICE.put("老年男性", "白桦");
+        PRESET_VOICE.put("老年女性", "茉莉");
+        DESIGN_VOICE.put("幼儿女性", "六七岁小女孩，稚嫩清脆，语速稍快，声音明亮");
+        DESIGN_VOICE.put("幼儿男性", "六七岁小男孩，稚嫩清脆，语速稍快，声音明亮");
+        DESIGN_VOICE.put("未知", "中性成年人的声音，语速平稳");
+        DESIGN_VOICE.put("非角色", "旁白叙述者，平静沉稳，语速中等");
+    }
+    private static final String NARRATOR_VOICE = "白桦";   // 旁白
+    private static final String DEFAULT_DIALOGUE_VOICE = "冰糖";
 
     private static TtsService instance;
     private static Listener listener;
     static String reportedText;
+    static int reportedBase;
+    private static int reportedOffset = -1;
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
+    private final ArrayList<LinkedBlockingQueue<byte[]>> segQueues = new ArrayList<>();
+    private final ArrayList<boolean[]> segDoneFlags = new ArrayList<>();
+
     private volatile boolean cancelled = true;
-    private volatile boolean producerDone, paused, spoken;
+    private volatile boolean paused, spoken, error;
     private volatile int state = S_IDLE;
-    private Thread producer, consumer;
+    private volatile int segCount = 0;
+    private Thread consumer;
+    private final List<Thread> fetchers = new ArrayList<>();
     private AudioTrack track;
     private BgmPlayer bgm;
     private boolean bgmWanted;
     private String apiKey;
-    private int pendingSegments;
+    private List<String> segTexts;
+    private int[] segStart;
 
     static TtsService get() { return instance; }
     static void setListener(Listener l) { listener = l; }
     static int currentState() { return instance == null ? S_IDLE : instance.state; }
     static boolean isRunning() { return instance != null && instance.state != S_IDLE; }
     static boolean isPaused() { return instance != null && instance.paused; }
+    static int reportedOffset() { return reportedOffset; }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -93,7 +123,7 @@ public final class TtsService extends Service {
         else if (ACTION_RESUME.equals(a)) resume();
         else if (ACTION_STOP.equals(a)) stopAll(true);
         else if (ACTION_START.equals(a) && intent.hasExtra(EXTRA_TEXT)) {
-            start(intent.getStringExtra(EXTRA_TEXT));
+            start(intent.getStringExtra(EXTRA_TEXT), intent.getIntExtra(EXTRA_BASE, 0));
         }
         return START_NOT_STICKY;
     }
@@ -108,25 +138,44 @@ public final class TtsService extends Service {
 
     // ---------------- 对外操作 ----------------
 
-    private void start(String text) {
+    private void start(String text, int baseOffset) {
         reportedText = text;
+        reportedBase = baseOffset;
+        reportedOffset = 0;
         stopAudio();
+        killFetchers();
         apiKey = Prefs.ttsKey();
         cancelled = false;
-        producerDone = false;
+        error = false;
         paused = false;
         spoken = false;
-        queue.clear();
-        List<String> segs = splitText(text, MAX_SEG);
-        pendingSegments = segs.size();
+        segQueues.clear();
+        segDoneFlags.clear();
+
+        // 切段：记住每段在提交文本里的起始字符位置（用于进度回报）
+        List<int[]> spans = splitSpans(text, MAX_SEG);
+        segTexts = new ArrayList<>();
+        segStart = new int[spans.size()];
+        for (int i = 0; i < spans.size(); i++) {
+            int[] s = spans.get(i);
+            segTexts.add(text.substring(s[0], s[1]));
+            segStart[i] = s[0];
+            segQueues.add(new LinkedBlockingQueue<byte[]>());
+            segDoneFlags.add(new boolean[]{false});
+        }
+        segCount = spans.size();
+
         setState(S_WORKING);
         startForeground(NOTIF_ID, buildNotif());
         updateNotif();
         if (Prefs.bgmOn()) { bgm.start(this); bgmWanted = true; }
+
+        // 预取：同时开 2 个段请求，保证下一段在播完当前段之前就已到达
+        startFetcher(0);
+        if (segCount > 1) startFetcher(1);
+
         consumer = new Thread(new Runnable() { @Override public void run() { playLoop(); } }, "tts-play");
-        producer = new Thread(new Runnable() { @Override public void run() { produceLoop(segs); } }, "tts-fetch");
         consumer.start();
-        producer.start();
     }
 
     void pause() {
@@ -150,10 +199,8 @@ public final class TtsService extends Service {
     void stopAll(boolean fromUser) {
         cancelled = true;
         paused = false;
-        producerDone = true;
-        pendingSegments = 0;
-        queue.clear();
-        if (producer != null) { try { producer.interrupt(); } catch (Throwable ignored) {} producer = null; }
+        killFetchers();
+        clearQueues();
         stopAudio();
         if (bgmWanted) { bgm.stop(); bgmWanted = false; }
         if (consumer != null) {
@@ -163,7 +210,15 @@ public final class TtsService extends Service {
         setState(S_IDLE);
         stopForeground(true);
         stopSelf();
-        if (fromUser) notifyDone(false);
+    }
+
+    private void clearQueues() {
+        for (LinkedBlockingQueue<byte[]> q : segQueues) q.clear();
+    }
+
+    private void killFetchers() {
+        for (Thread t : fetchers) { try { t.interrupt(); } catch (Throwable ignored) {} }
+        fetchers.clear();
     }
 
     private void stopAudio() {
@@ -179,96 +234,150 @@ public final class TtsService extends Service {
         if (l != null) main.post(new Runnable() { @Override public void run() { l.onState(st); } });
     }
 
-    private void notifyPageDone() {
+    private void postProgress(final int off) {
+        reportedOffset = off;
         final Listener l = listener;
         if (l == null) return;
-        main.post(new Runnable() {
-            @Override public void run() { l.onSegmentDone(); }
-        });
+        main.post(new Runnable() { @Override public void run() { l.onProgress(off); } });
     }
 
-    private void notifyDone(final boolean allDone) {
+    private void postDone() {
         final Listener l = listener;
         if (l == null) return;
-        main.post(new Runnable() {
-            @Override public void run() {
-                if (allDone) l.onAllDone(); else l.onSegmentDone();
-            }
-        });
+        main.post(new Runnable() { @Override public void run() { l.onAllDone(); } });
     }
 
-    // ---------------- 内部线程 ----------------
-
-    static List<String> splitText(String text, int maxLen) {
-        List<String> segs = new ArrayList<>();
-        if (text == null) return segs;
-        String t = text.replace('\r', ' ').replace('\n', ' ').replace("\u3000", " ").trim();
-        StringBuilder cur = new StringBuilder();
-        int start = 0;
-        for (int i = 0; i < t.length(); i++) {
-            char ch = t.charAt(i);
-            cur.append(ch);
-            boolean end = "。！？!?…；;”\"".indexOf(ch) >= 0;
-            if ((end && cur.length() >= 12) || cur.length() >= maxLen) {
-                String seg = t.substring(start, i + 1).trim();
-                if (!seg.isEmpty()) segs.add(seg);
-                start = i + 1;
-                cur.setLength(0);
-            }
-        }
-        String tail = t.substring(start).trim();
-        if (!tail.isEmpty()) segs.add(tail);
-        List<String> merged = new ArrayList<>();
-        StringBuilder sb = new StringBuilder();
-        for (String s : segs) {
-            if (s.length() > maxLen) {
-                if (sb.length() > 0) { merged.add(sb.toString()); sb.setLength(0); }
-                merged.add(s);
-            } else if (sb.length() + s.length() > maxLen) {
-                merged.add(sb.toString());
-                sb.setLength(0);
-                sb.append(s);
-            } else sb.append(s);
-        }
-        if (sb.length() > 0) merged.add(sb.toString());
-        return merged;
-    }
-
-    private void produceLoop(List<String> segs) {
-        try {
-            for (String seg : segs) {
-                if (cancelled) break;
-                fetchStream(seg);
-            }
-        } catch (Throwable e) {
-            if (!cancelled) fail(e);
-            return;
-        } finally {
-            producerDone = true;
-        }
-    }
-
-    private void fail(Throwable e) {
+    private void fail(final Throwable e) {
+        if (error || cancelled) return;
+        error = true;
         final String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         final Listener l = listener;
         if (l != null) main.post(new Runnable() { @Override public void run() { l.onError(m); } });
         cancelled = true;
-        if (bgmWanted) { bgm.stop(); bgmWanted = false; }
-        final TtsService self = this;
-        main.post(new Runnable() { @Override public void run() { self.stopAll(false); } });
+        main.post(new Runnable() { @Override public void run() { stopAll(false); } });
     }
 
-    private void fetchStream(String text) throws Exception {
+    // ---------------- 切段 ----------------
+
+    /** 返回 [start,end) 段，每段尽量在句末标点结束，长度接近但不超过 maxLen。 */
+    static List<int[]> splitSpans(String text, int maxLen) {
+        List<int[]> out = new ArrayList<>();
+        if (text == null) return out;
+        String t = text.replace('\r', ' ').replace('\n', ' ').replace("\u3000", " ");
+        int n = t.length();
+        int start = 0;
+        while (start < n) {
+            // 跳过空白
+            while (start < n && Character.isWhitespace(t.charAt(start))) start++;
+            if (start >= n) break;
+            int end = Math.min(n, start + maxLen);
+            if (end < n) {
+                // 在 [start, end] 里找最后一个句末标点（至少读到 12 字）
+                int cut = -1;
+                for (int i = end - 1; i >= start + 12; i--) {
+                    char ch = t.charAt(i);
+                    if ("。！？!?…；;”\"".indexOf(ch) >= 0) { cut = i + 1; break; }
+                }
+                if (cut > start) end = cut;
+            }
+            // 去掉尾部空白
+            int e2 = end;
+            while (e2 > start && Character.isWhitespace(t.charAt(e2 - 1))) e2--;
+            if (e2 > start) out.add(new int[]{start, e2});
+            start = end;
+        }
+        if (out.isEmpty()) return out;
+        // 合并相邻过短段（<= maxLen 且相邻段总长 <= maxLen）
+        List<int[]> merged = new ArrayList<>();
+        int[] cur = out.get(0);
+        for (int i = 1; i < out.size(); i++) {
+            int[] nx = out.get(i);
+            if (nx[1] - cur[0] <= maxLen) cur = new int[]{cur[0], nx[1]};
+            else { merged.add(cur); cur = nx; }
+        }
+        merged.add(cur);
+        return merged;
+    }
+
+    // ---------------- 取音频 ----------------
+
+    private void startFetcher(final int seg) {
+        if (seg >= segCount) return;
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() { fetchSegment(seg); }
+        }, "tts-fetch-" + seg);
+        fetchers.add(t);
+        t.start();
+    }
+
+    private void fetchSegment(int seg) {
+        final LinkedBlockingQueue<byte[]> q = segQueues.get(seg);
+        final boolean[] done = segDoneFlags.get(seg);
+        try {
+            String text = segTexts.get(seg);
+            // 选择音色：句内若含引号对话，用分类模型判说话人；否则用旁白音色
+            String voice = NARRATOR_VOICE, design = null, model = MODEL;
+            String qtext = extractQuote(text);
+            if (qtext != null) {
+                VoiceClassifier vc = VoiceClassifier.get(getApplicationContext());
+                VoiceClassifier.Result r = null;
+                if (vc != null) {
+                    r = vc.classify(paragraphAround(segStart[seg], text.length()), qtext);
+                }
+                String label = r == null ? DEFAULT_VOICE_LABEL : r.label;
+                if (r != null && "non_dialogue".equals(r.quoteClass)) label = "非角色";
+                if (PRESET_VOICE.containsKey(label)) voice = PRESET_VOICE.get(label);
+                else if (DESIGN_VOICE.containsKey(label)) { design = DESIGN_VOICE.get(label); model = MODEL_DESIGN; }
+                else voice = DEFAULT_DIALOGUE_VOICE;
+            }
+            fetchStream(text, model, voice, design, q);
+        } catch (Throwable e) {
+            if (!cancelled) fail(e);
+        } finally {
+            done[0] = true;
+        }
+    }
+
+    private static final String DEFAULT_VOICE_LABEL = "青年女性";
+
+    /** 段落上下文（用于分类模型输入）：提交文本中该段所在的行。 */
+    private String paragraphAround(int start, int segLen) {
+        String t = reportedText == null ? "" : reportedText;
+        int a = start, b = Math.min(t.length(), start + segLen);
+        while (a > 0 && t.charAt(a - 1) != '\n') a--;
+        while (b < t.length() && t.charAt(b) != '\n') b++;
+        return t.substring(a, b);
+    }
+
+    private static String extractQuote(String seg) {
+        int a = seg.indexOf('“');
+        if (a < 0) return null;
+        int b = seg.indexOf('”', a + 1);
+        if (b < 0) return null;
+        String q = seg.substring(a + 1, b).trim();
+        return q.isEmpty() ? null : q;
+    }
+
+    private void fetchStream(String text, String model, String voice, String design,
+                             LinkedBlockingQueue<byte[]> q) throws Exception {
+        JSONArray msgs = new JSONArray();
         JSONObject audio = new JSONObject();
         audio.put("format", "pcm16");
-        audio.put("voice", VOICE);
-        JSONArray msgs = new JSONArray();
+        if (design != null) {
+            JSONObject u = new JSONObject();
+            u.put("role", "user");
+            u.put("content", design);
+            msgs.put(u);
+        } else {
+            audio.put("voice", voice == null ? "冰糖" : voice);
+        }
         JSONObject m = new JSONObject();
         m.put("role", "assistant");
         m.put("content", text);
         msgs.put(m);
+
         JSONObject body = new JSONObject();
-        body.put("model", MODEL);
+        body.put("model", model);
         body.put("messages", msgs);
         body.put("audio", audio);
         body.put("stream", true);
@@ -323,13 +432,15 @@ public final class TtsService extends Service {
                 String data = ad.optString("data");
                 if (data == null || data.isEmpty()) continue;
                 byte[] pcm = Base64.decode(data, Base64.DEFAULT);
-                if (pcm.length > 0) queue.add(pcm);
+                if (pcm.length > 0) q.add(pcm);
             } catch (org.json.JSONException ignored) {
             }
         }
         br.close();
         conn.disconnect();
     }
+
+    // ---------------- 播放 ----------------
 
     private void playLoop() {
         try {
@@ -349,59 +460,95 @@ public final class TtsService extends Service {
                     .build();
             track = tr;
             tr.play();
-            long writtenFrames = 0;
-            boolean started = false;
 
-            while (!cancelled) {
-                if (paused) {
-                    if (tr.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                        try { tr.pause(); } catch (Throwable ignored) {}
+            long totalFramesBefore = 0;   // 之前所有段已写入的帧数
+            int lastProgressSeg = -1;
+            int lastProgressChar = -1;
+
+            for (int seg = 0; seg < segCount && !cancelled; seg++) {
+                if (seg + 2 < segCount) startFetcher(seg + 2);   // 保持 2 段预取
+                LinkedBlockingQueue<byte[]> q = segQueues.get(seg);
+                boolean[] done = segDoneFlags.get(seg);
+                long segFramesWritten = 0;
+                while (!cancelled) {
+                    handlePause(tr);
+                    if (paused) { sleepQuiet(40); continue; }
+                    byte[] chunk = q.poll(60, TimeUnit.MILLISECONDS);
+                    if (chunk == null) {
+                        if (done[0]) break;
+                        if (state == S_WORKING && segFramesWritten == 0) {
+                            // 还在等第一块
+                        }
+                        continue;
                     }
-                    Thread.sleep(40);
-                    continue;
-                } else if (state == S_PAUSED) {
-                    if (spoken) {
-                        try { tr.play(); } catch (Throwable ignored) {}
+                    if (!spoken) {
+                        spoken = true;
                         setState(S_SPEAKING);
-                    } else setState(S_WORKING);
+                        updateNotif();
+                    }
+                    int off = 0;
+                    while (off < chunk.length && !cancelled) {
+                        if (paused) break;
+                        int n = Math.min(4096, chunk.length - off);
+                        int w = tr.write(chunk, off, n, AudioTrack.WRITE_BLOCKING);
+                        if (w <= 0) { sleepQuiet(15); continue; }
+                        off += w;
+                        segFramesWritten += w / 2;
+                    }
+                    // 进度：已播放帧 → 字符偏移
+                    long playedTotal = tr.getPlaybackHeadPosition();
+                    long curSegStartFrame = totalFramesBefore;
+                    int charOff = segStart[seg];
+                    if (segFramesWritten > 0 && playedTotal > curSegStartFrame) {
+                        float frac = Math.min(1f, (playedTotal - curSegStartFrame) / (float) segFramesWritten);
+                        charOff = (int) (segStart[seg] + frac * segTexts.get(seg).length());
+                    }
+                    if (charOff != lastProgressChar) {
+                        postProgress(charOff);
+                        lastProgressChar = charOff;
+                    }
                 }
-                byte[] chunk = queue.poll(60, TimeUnit.MILLISECONDS);
-                if (chunk == null) {
-                    if (producerDone) break;
-                    continue;
-                }
-                if (!started) { started = true; spoken = true; setState(S_SPEAKING); updateNotif(); }
-                int off = 0;
-                while (off < chunk.length && !cancelled) {
-                    if (paused) break;
-                    int n = Math.min(4096, chunk.length - off);
-                    int w = tr.write(chunk, off, n, AudioTrack.WRITE_BLOCKING);
-                    if (w <= 0) { Thread.sleep(15); continue; }
-                    off += w;
-                    writtenFrames += w / 2;
-                }
+                totalFramesBefore += segFramesWritten;
             }
 
+            // 收尾：等缓冲播完
             if (!cancelled) {
-                long deadline = System.currentTimeMillis() + 12000;
-                while (!cancelled
-                        && tr.getPlaybackHeadPosition() < writtenFrames
+                long deadline = System.currentTimeMillis() + 15000;
+                while (!cancelled && track != null && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
                         && System.currentTimeMillis() < deadline) {
-                    Thread.sleep(40);
+                    sleepQuiet(40);
+                    if (track != null && track.getPlaybackHeadPosition() >= totalFramesBefore) break;
                 }
             }
-            try { tr.stop(); tr.release(); } catch (Throwable ignored) {}
+            try { if (track != null) { track.stop(); track.release(); } } catch (Throwable ignored) {}
             track = null;
             if (!cancelled) {
-                // 本页读完了：先告知"一段完成"，由界面决定是否自动续播下一页
-                stopForeground(true);
+                if (reportedText != null) postProgress(reportedText.length());
                 setState(S_IDLE);
-                notifyPageDone();
+                postDone();
+                stopForeground(true);
                 stopSelf();
             }
         } catch (Throwable e) {
             if (!cancelled) fail(e);
         }
+    }
+
+    private void handlePause(AudioTrack tr) {
+        if (paused) {
+            if (tr.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                try { tr.pause(); } catch (Throwable ignored) {}
+            }
+        } else if (state == S_PAUSED) {
+            if (spoken) {
+                try { tr.play(); } catch (Throwable ignored) {}
+                setState(S_SPEAKING);
+            } else setState(S_WORKING);
+        }
+    }
+
+    private static void sleepQuiet(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
     }
 
     // ---------------- 通知栏 ----------------

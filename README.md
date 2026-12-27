@@ -62,6 +62,10 @@ app/src/main/java/dev/zht/einkreader/
 - **简洁交互**：阅读页工具栏（点屏幕中间/长按）第二行固定 4 个按钮——「从本页播放」「暂停」「继续」「停止」，上方一行状态文字。
 - **后台播放**：`TtsService.java`（前台 Service + 通知栏「暂停/继续/停止」），退出阅读页、回桌面、锁屏都继续朗读；`onResume` 回来会同步状态并跳到正在读的位置。
 - **自动续播**：读完当前页自动翻到下一页（或下一章）从页首继续，直到全书读完或手动停止；**播放中锁定翻页**（点击/滑动/音量键翻页会提示「听书中，请先停止播放再翻页」，暂停时允许浏览）。
+- **按章整段提交（v2.0.0）**：一次把整章剩余文本交给 TtsService，服务按句切成 ≤100 字段落顺序请求，不会在跨页处把一句话切两段；界面只按进度（字符偏移）自动翻页（`onProgress` → `syncPageToGlobalOffset`）。
+- **并发预取**：同时开 2 个 fetch 线程（保持 2 段预取），保证"读完当前句之前下一句请求已发出"，播放不卡顿。
+- **内嵌分类模型**：`VoiceClassifier.java` 用 ONNX Runtime（onnxruntime-android 1.20.0）加载 `assets/tts/model_int8.onnx`（MiniRBT-H256 多任务 int8 量化，10.7MB）+ `vocab.txt`，按 `predict.py` 相同输入模板（【“……”】整段 + 目标引文）分类；**实测 torch 与 onnx 输出最大偏差 2.4e-7，int8 与 fp32 概率差 ≤0.014**。
+- **按类别选音色**：青年男性→苏打、青年女性→冰糖、老年男性→白桦、老年女性→茉莉；幼儿/未知/非角色→`mimo-v2.5-tts-voicedesign` 文本描述；不含引号的旁白句→白桦。
 - **按段落开头读**：`trimToSentenceStart()` 若页首是上一页句子的残句，会跳到第一个句末标点后开始，不从半句读起。
 - **背景音乐**：`BgmPlayer.java` 循环播放内置纯音乐 `res/raw/bgm_loop.m4a` —— 萨蒂《Gymnopédie No.1》钢琴独奏（Robin Alciatore 演奏，Wikimedia Commons 公共领域，184 秒，AAC 80kbps 单声道 44.1kHz，约 1.8MB），音量 0.16 铺底；设置里可开关「听书时播放背景音乐」。播放/暂停/停止与朗读联动；退出阅读页（onPause）一并停止。替换：把新文件放 `res/raw/bgm_loop.{m4a,mp3,wav}` 并保持 `R.raw.bgm_loop` 引用即可。
 - **API Key 由用户自己填写**：设置面板新增输入框 + 「保存 API Key」，存 `SharedPreferences`（`Prefs.ttsKey()`）；未填写时点「从本页播放」会提示并跳设置面板。**App 内不内置任何 Key**。

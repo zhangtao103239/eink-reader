@@ -68,32 +68,15 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private final TtsService.Listener ttsListener = new TtsService.Listener() {
         @Override public void onState(int state) {
-            if (state == TtsService.S_IDLE) { reading = false; }
-            else { reading = true; }
+            if (state == TtsService.S_IDLE) reading = false;
+            else reading = true;
             updateTtsButtons(state);
         }
-        @Override public void onSegmentDone() {
-            if (!autoAdvance) {
-                if (ttsStatus != null) ttsStatus.setText("听书：本页已读完");
-                return;
-            }
-            // 读完一页：自动翻到下一页并从该页开头继续
-            int next = curPage + 1;
-            if (next < curLayout.pageCount) {
-                curPage = next;
-                updatePage();
-                saveProgress();
-                startReadCurrentPage(true);
-            } else if (curChapter + 1 < chapters.size()) {
-                openChapter(curChapter + 1, 0);
-                startReadCurrentPage(true);
-            } else {
-                autoAdvance = false;
-                toast("全书读完了");
-            }
+        @Override public void onProgress(int localOffset) {
+            syncPageToGlobalOffset(TtsService.reportedBase + localOffset);
         }
         @Override public void onAllDone() {
-            if (ttsStatus != null) ttsStatus.setText("听书：本页已读完");
+            if (ttsStatus != null) ttsStatus.setText("听书：本章读完");
             updateTtsButtons(TtsService.S_IDLE);
             reading = false;
             autoAdvance = false;
@@ -106,6 +89,26 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             toast("听书失败：" + msg);
         }
     };
+
+    /** 根据朗读进度把界面翻到包含该全局偏移的那一页（不重新磁盘保存 offset 之外的举动）。 */
+    private void syncPageToGlobalOffset(int g) {
+        if (text == null || curLayout == null || chapters.isEmpty()) return;
+        g = Math.max(0, Math.min(g, Math.max(0, text.length() - 1)));
+        int ci = chapterIndexFor(g);
+        if (ci != curChapter) {
+            // 跨页/跨章：定位到该章内对应页
+            openChapter(ci, -2);   // -2 = 按 offset 定位（见 openChapter 处理）
+            if (curLayout != null) {
+                int local = g - chapters.get(curChapter).start;
+                curPage = Paginator.pageForOffset(curLayout, local);
+            }
+        } else {
+            int local = g - chapters.get(curChapter).start;
+            curPage = Paginator.pageForOffset(curLayout, local);
+        }
+        updatePage();
+        saveProgress();
+    }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -407,7 +410,8 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         Paginator.PageLayout pl = Paginator.build(raw, tp, contentW, contentH, Prefs.indent(), Prefs.lineSpacing());
         curChapter = idx;
         curLayout = pl;
-        curPage = desiredPage < 0 ? pl.pageCount - 1 : Math.min(Math.max(0, desiredPage), pl.pageCount - 1);
+        curPage = desiredPage == -2 ? 0
+                : desiredPage < 0 ? pl.pageCount - 1 : Math.min(Math.max(0, desiredPage), pl.pageCount - 1);
         updatePage();
         saveProgress();
     }
@@ -552,22 +556,27 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             showSettings();
             return;
         }
-        int chStart = chapters.get(curChapter).start;
+        // 整章作为一个任务提交：句/段不跨页切割，自动翻页只看进度
+        ChapterSplitter.Chapter ch = chapters.get(curChapter);
+        int chStart = ch.start;
+        int chEnd = ch.end;
+        // 起始位置：本页第一个完整句子/段落的开头
         int[] rg = Paginator.pageRange(curLayout, curPage);
-        int a = Math.max(0, Math.min(chStart + rg[0], text.length()));
-        int b = Math.max(a, Math.min(chStart + rg[1], text.length()));
-        // 从本页第一个完整段落/句子的开头读起，而不是页首那个字
-        String pageText = trimToSentenceStart(text.substring(a, b));
-        if (pageText.trim().isEmpty()) {
-            toast("本页没有可朗读的文字");
+        int pStart = Math.max(chStart, Math.min(chStart + rg[0], chEnd));
+        String head = trimToSentenceStart(text.substring(pStart, Math.min(chEnd, pStart + 400)));
+        int base = pStart + Math.max(0, text.substring(pStart, Math.min(chEnd, pStart + 400)).indexOf(head));
+        if (head.trim().isEmpty()) {
+            toast("本章没有可朗读的文字");
             return;
         }
+        String rest = text.substring(Math.min(base, chEnd), chEnd);
         autoAdvance = true;
         reading = true;
         if (ttsStatus != null) ttsStatus.setText("听书：准备中…");
         Intent it = new Intent(this, TtsService.class);
         it.setAction(TtsService.ACTION_START);
-        it.putExtra(TtsService.EXTRA_TEXT, pageText);
+        it.putExtra(TtsService.EXTRA_TEXT, rest);
+        it.putExtra(TtsService.EXTRA_BASE, base);
         if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(it);
         else startService(it);
         updateTtsButtons(TtsService.S_WORKING);
@@ -789,10 +798,10 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         if (TtsService.isRunning()) {
             reading = true;
             updateTtsButtons(TtsService.currentState());
-            // 重新打开阅读页时，跳到服务当前所在章/页
+            // 重新打开阅读页时，跳到服务当前朗读到的位置
             if (TtsService.reportedText != null && text != null) {
-                int off = text.indexOf(TtsService.reportedText);
-                if (off >= 0) relayout(off);
+                int g = TtsService.reportedBase + Math.max(0, TtsService.reportedOffset());
+                if (g >= 0 && g < text.length()) relayout(g);
             }
         }
     }
