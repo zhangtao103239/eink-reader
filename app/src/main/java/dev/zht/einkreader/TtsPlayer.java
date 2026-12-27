@@ -44,6 +44,7 @@ final class TtsPlayer {
     private volatile boolean cancelled = true;
     private volatile boolean producerDone;
     private volatile boolean paused;
+    private volatile boolean spoken;   // 已收到并开始写入第一块音频
     private volatile int state = S_IDLE;
     private Thread producer, consumer;
     private AudioTrack track;
@@ -62,6 +63,7 @@ final class TtsPlayer {
         cancelled = false;
         producerDone = false;
         paused = false;
+        spoken = false;
         queue.clear();
         setState(S_WORKING);
         final List<String> segs = splitText(text, MAX_SEG);
@@ -76,7 +78,7 @@ final class TtsPlayer {
     }
 
     void pause() {
-        if (state != S_SPEAKING) return;
+        if (state != S_SPEAKING && state != S_WORKING) return;
         paused = true;
         try {
             if (track != null) track.pause();
@@ -89,10 +91,10 @@ final class TtsPlayer {
         if (state != S_PAUSED) return;
         paused = false;
         try {
-            if (track != null) track.play();
+            if (track != null && spoken) track.play();
         } catch (Throwable ignored) {
         }
-        setState(S_SPEAKING);
+        setState(spoken ? S_SPEAKING : S_WORKING);
     }
 
     void stop() {
@@ -300,7 +302,6 @@ final class TtsPlayer {
 
             while (!cancelled) {
                 if (paused) {
-                    if (state == S_WORKING) { /* 未开口时也可暂停 */ }
                     if (tr.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
                         try {
                             tr.pause();
@@ -310,11 +311,15 @@ final class TtsPlayer {
                     Thread.sleep(40);
                     continue;
                 } else if (state == S_PAUSED) {
-                    try {
-                        tr.play();
-                    } catch (Throwable ignored) {
+                    if (spoken) {
+                        try {
+                            tr.play();
+                        } catch (Throwable ignored) {
+                        }
+                        setState(S_SPEAKING);
+                    } else {
+                        setState(S_WORKING);
                     }
-                    setState(S_SPEAKING);
                 }
                 byte[] chunk = queue.poll(60, TimeUnit.MILLISECONDS);
                 if (chunk == null) {
@@ -323,6 +328,7 @@ final class TtsPlayer {
                 }
                 if (!started) {
                     started = true;
+                    spoken = true;
                     setState(S_SPEAKING);
                 }
                 int off = 0;
