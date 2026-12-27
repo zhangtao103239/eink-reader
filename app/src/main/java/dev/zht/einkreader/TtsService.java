@@ -191,6 +191,7 @@ public final class TtsService extends Service {
         if (state != S_SPEAKING && state != S_WORKING) return;
         paused = true;
         if (track != null) { try { track.pause(); } catch (Throwable ignored) {} }
+        BgmPlayer.pause();
         setState(S_PAUSED);
         updateNotif();
     }
@@ -199,6 +200,7 @@ public final class TtsService extends Service {
         if (state != S_PAUSED) return;
         paused = false;
         if (spoken && track != null) { try { track.play(); } catch (Throwable ignored) {} }
+        if (Prefs.bgmOn()) BgmPlayer.start(this);
         setState(spoken ? S_SPEAKING : S_WORKING);
         updateNotif();
     }
@@ -209,6 +211,7 @@ public final class TtsService extends Service {
         killFetchers();
         clearQueues();
         stopAudio();
+        BgmPlayer.pause();
         if (consumer != null) {
             try { consumer.join(300); } catch (InterruptedException ignored) {}
             consumer = null;

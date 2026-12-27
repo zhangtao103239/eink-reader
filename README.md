@@ -71,7 +71,7 @@ app/src/main/java/dev/zht/einkreader/
 - **翻页按"单元读完"触发**（v2.4.0）：进度用 `ArrayDeque` 记录每个单元播完的帧边界，只有 `AudioTrack.getPlaybackHeadPosition()` 越过该边界时才回报偏移 → 读完当前段落才翻页。
 - **音色区隔**：青年男性→苏打、青年女性→**茉莉**（不是冰糖，避免和旁白撞）、老年男性→白桦（均为预置音色，彼此差异明显）；老年女性/幼儿/非角色/未知→voicedesign（未知改成"45 岁粗犷中年男"，故意与旁白女声拉开）。
 - **跨章续播**：本章 `onAllDone` 后自动 `openChapter(+1)` 继续，直到全书读完；只有用户点「停止」或 `onError` 才中断。
-- **BGM 常驻**：`BgmPlayer` 改为静态单例，听书开始就循环，不随暂停/切章/服务结束停止，**只有用户手动点停止（或关掉设置开关后重启）才停**。
+- **BGM 与听书同进同退但不复位**：`BgmPlayer` 静态单例只做 `start/pause`，**绝不 stop/release**；暂停 TTS、停止 TTS 都只 `pause()` 保留播放位置，下次听书 `start()` 从断点继续，不从头开始。
 - **按段落开头读**：`trimToSentenceStart()` 若页首是上一页句子的残句，会跳到第一个句末标点后开始，不从半句读起。
 - **背景音乐**：`BgmPlayer.java` 循环播放内置纯音乐 `res/raw/bgm_loop.mp3` —— 《天空之城》配乐（用户从爱给网下载，MP3 22.05kHz 立体声 64kbps 160 秒 1.2MB，个人自用；商用需自行确认授权），音量 0.16 铺底；设置里可开关「听书时播放背景音乐」。播放/暂停/停止与朗读联动；退出阅读页（onPause）一并停止。替换：把新文件放 `res/raw/bgm_loop.{m4a,mp3,wav}` 并保持 `R.raw.bgm_loop` 引用即可。
 - **API Key 由用户自己填写**：设置面板新增输入框 + 「保存 API Key」，存 `SharedPreferences`（`Prefs.ttsKey()`）；未填写时点「从本页播放」会提示并跳设置面板。**App 内不内置任何 Key**。

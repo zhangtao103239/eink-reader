@@ -664,7 +664,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         reading = false;
         Intent it = new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP);
         startService(it);
-        BgmPlayer.stop();
+        BgmPlayer.pause();
         updateTtsButtons(TtsService.S_IDLE);
         if (ttsStatus != null) ttsStatus.setText("听书：已停止");
     }
