@@ -49,6 +49,14 @@ final class Prefs {
     static boolean invert() { return sp.getBoolean("invert", false); }
     static void setInvert(boolean v) { sp.edit().putBoolean("invert", v).apply(); }
 
+    /** 阅读配色：0 白 / 1 米黄 / 2 护眼绿 / 3 夜间 */
+    static int bgMode() {
+        int m = sp.getInt("bgMode", -1);
+        if (m < 0) return sp.getBoolean("invert", false) ? 3 : 0;
+        return m;
+    }
+    static void setBgMode(int m) { sp.edit().putInt("bgMode", m).apply(); }
+
     static boolean keepOn() { return sp.getBoolean("keepOn", true); }
     static void setKeepOn(boolean v) { sp.edit().putBoolean("keepOn", v).apply(); }
 

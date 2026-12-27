@@ -78,6 +78,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         super.onCreate(b);
         Prefs.init(this);
         ShelfStore.init(this);
+        Ui.refreshTheme(this);
         path = getIntent() == null ? null : getIntent().getStringExtra("path");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         buildUi();
@@ -89,7 +90,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private void buildUi() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(Ui.WHITE);
 
         pageView = new PageView(this);
         pageView.setListener(this);
@@ -98,7 +99,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
         loading = Ui.text(this, "正在加载…", 18);
         loading.setGravity(Gravity.CENTER);
-        loading.setBackgroundColor(Color.WHITE);
+        loading.setBackgroundColor(Ui.WHITE);
         loading.setClickable(true);
         root.addView(loading, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -106,7 +107,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         // 底部工具栏（默认隐藏）
         toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.VERTICAL);
-        toolbar.setBackgroundColor(Color.WHITE);
+        toolbar.setBackgroundColor(Ui.WHITE);
         toolbar.addView(Ui.divider(this));
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
@@ -139,7 +140,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         // 目录 / 书签 / 搜索 浮层
         tocOverlay = new LinearLayout(this);
         tocOverlay.setOrientation(LinearLayout.VERTICAL);
-        tocOverlay.setBackgroundColor(Color.WHITE);
+        tocOverlay.setBackgroundColor(Ui.WHITE);
         tocOverlay.setClickable(true);
         LinearLayout theader = new LinearLayout(this);
         theader.setOrientation(LinearLayout.HORIZONTAL);
@@ -192,9 +193,9 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         searchInput.setSingleLine(true);
         searchInput.setHint("输入关键词");
         searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        searchInput.setTextColor(Color.BLACK);
+        searchInput.setTextColor(Ui.BLACK);
         searchInput.setHintTextColor(Color.DKGRAY);
-        searchInput.setBackgroundColor(Color.WHITE);
+        searchInput.setBackgroundColor(Ui.WHITE);
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
         searchInput.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
         searchRow.addView(searchInput, Ui.weight1());
@@ -212,7 +213,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         tocOverlay.addView(Ui.divider(this));
 
         tocList = new ListView(this);
-        tocList.setDivider(new ColorDrawable(Color.BLACK));
+        tocList.setDivider(new ColorDrawable(Ui.BLACK));
         tocList.setDividerHeight(Math.max(1, Ui.dp(this, 1)));
         tocList.setOverScrollMode(View.OVER_SCROLL_NEVER);
         tocList.setVerticalScrollBarEnabled(false);
@@ -286,17 +287,32 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         }, "load").start();
     }
 
+    /** 改了阅读背景色后重建界面（保证工具栏/浮层配色一起换） */
+    void reapplyTheme() {
+        Ui.refreshTheme(this);
+        int keep = curLayout == null ? pendingOffset : currentGlobalOffset();
+        pendingOffset = keep;
+        recreate();
+    }
+
     void applyFullscreen() {
         View decor = getWindow().getDecorView();
-        if (Prefs.fullscreen()) {
+        if (!Prefs.fullscreen()) { decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE); return; }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            // Android 11+：全面屏沉浸
+            getWindow().setDecorFitsSystemWindows(false);
+            android.view.WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
             decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        } else {
-            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
         }
     }
 
@@ -341,7 +357,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         tp.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Prefs.fontSize(), getResources().getDisplayMetrics()));
         tp.setTypeface(Fonts.typeface(this, Prefs.fontKey()));
-        tp.setColor(Prefs.invert() ? Color.WHITE : Color.BLACK);
+        tp.setColor(Theme.ink());
         int weight = Math.max(0, Math.min(100, Prefs.weight()));
         if (weight > 0) {
             // 用填充+描边连续控制粗细：0→常规，100→描边 5% 字号（外扩约 2.5%）
@@ -356,9 +372,9 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         fp = new Paint(Paint.ANTI_ALIAS_FLAG);
         fp.setTextSize(Math.max(Ui.dp(this, 10), tp.getTextSize() * 0.5f));
         fp.setTypeface(Typeface.DEFAULT);
-        fp.setColor(Prefs.invert() ? Color.WHITE : Color.BLACK);
+        fp.setColor(Theme.ink());
         footerHeight = Math.round(fp.getTextSize() * 1.6f);
-        pageView.setStyle(tp, fp, Prefs.invert(), marginLpx, marginRpx, marginTopPx, marginBottomPx, footerHeight);
+        pageView.setStyle(tp, fp, false, marginLpx, marginRpx, marginTopPx, marginBottomPx, footerHeight);
         applyKeepOn();
     }
 
@@ -551,8 +567,8 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private TextView plainRow(String s, int sp, boolean bold) {
         TextView tv = Ui.text(this, s, sp);
-        tv.setTextColor(Color.BLACK);
-        tv.setBackgroundColor(Color.WHITE);
+        tv.setTextColor(Ui.BLACK);
+        tv.setBackgroundColor(Ui.WHITE);
         tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
         if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
         return tv;
