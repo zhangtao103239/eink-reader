@@ -68,12 +68,15 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private final TtsService.Listener ttsListener = new TtsService.Listener() {
         @Override public void onState(int state) {
-            if (state == TtsService.S_IDLE) { reading = false; autoAdvance = false; }
-            else reading = true;
+            if (state == TtsService.S_IDLE) { reading = false; }
+            else { reading = true; }
             updateTtsButtons(state);
         }
         @Override public void onSegmentDone() {
-            if (!autoAdvance) return;
+            if (!autoAdvance) {
+                if (ttsStatus != null) ttsStatus.setText("听书：本页已读完");
+                return;
+            }
             // 读完一页：自动翻到下一页并从该页开头继续
             int next = curPage + 1;
             if (next < curLayout.pageCount) {

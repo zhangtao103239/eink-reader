@@ -179,6 +179,14 @@ public final class TtsService extends Service {
         if (l != null) main.post(new Runnable() { @Override public void run() { l.onState(st); } });
     }
 
+    private void notifyPageDone() {
+        final Listener l = listener;
+        if (l == null) return;
+        main.post(new Runnable() {
+            @Override public void run() { l.onSegmentDone(); }
+        });
+    }
+
     private void notifyDone(final boolean allDone) {
         final Listener l = listener;
         if (l == null) return;
@@ -385,9 +393,10 @@ public final class TtsService extends Service {
             try { tr.stop(); tr.release(); } catch (Throwable ignored) {}
             track = null;
             if (!cancelled) {
-                setState(S_IDLE);
-                notifyDone(true);
+                // 本页读完了：先告知"一段完成"，由界面决定是否自动续播下一页
                 stopForeground(true);
+                setState(S_IDLE);
+                notifyPageDone();
                 stopSelf();
             }
         } catch (Throwable e) {
