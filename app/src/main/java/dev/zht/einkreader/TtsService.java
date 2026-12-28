@@ -64,47 +64,30 @@ public final class TtsService extends Service {
 
     private static final String ENDPOINT = "https://api.xiaomimimo.com/v1/chat/completions";
     private static final String MODEL = "mimo-v2.5-tts";
-    private static final String MODEL_DESIGN = "mimo-v2.5-tts-voicedesign";
     private static final int SR = 24000;
     private static final int MAX_SEG = 100;      // 单个朗读单元最长字数
     private static final int PREFETCH = 3;       // 同时预取的单元数
 
-    // 音色表：
-    // - 旁白：固定预置音色「冰糖」（全局统一）
-    // - 每个对话类别：优先用预置音色保证彼此"明显不同"，预置没有的类别用 voicedesign 文字定义
+    // 音色表（全部走预置音色，不用 voicedesign）：
+    //   旁白         → 白桦（男声，讲故事）
+    //   幼儿女性     → 冰糖（女童声）
+    //   青年女性 / 老年女性 → 茉莉
+    //   其余男性 / 未知     → 苏打
     private static final Map<String, String> PRESET_VOICE = new HashMap<>();
-    private static final Map<String, String> ROLE_DESC = new HashMap<>();
-    private static final Map<String, String> DESIGN_VOICE = new HashMap<>();
-    private static final Map<String, String> STYLE_TAG = new HashMap<>();
     static {
         PRESET_VOICE.put("青年男性", "苏打");
-        PRESET_VOICE.put("青年女性", "茉莉");
-        PRESET_VOICE.put("老年男性", "白桦");
-        // 模型没识别出来（低置信度 / 无法判定）→ 兜底男性预置音色，与旁白「冰糖」(女) 有明显性别差
+        PRESET_VOICE.put("老年男性", "苏打");
+        PRESET_VOICE.put("幼儿男性", "苏打");
         PRESET_VOICE.put("未知", "苏打");
-
-        ROLE_DESC.put("青年男性", "二十五岁左右的年轻男性，声音清爽干净、略带厚度");
-        ROLE_DESC.put("青年女性", "二十岁出头的年轻女性，声音清亮柔和");
-        ROLE_DESC.put("老年男性", "六十多岁的老者，嗓音低沉沙哑、略带沧桑");
-        ROLE_DESC.put("老年女性", "六十多岁的老太太，声音温和慈祥略带沙哑");
-        ROLE_DESC.put("幼儿女性", "六七岁小女孩，声音稚嫩清脆");
-        ROLE_DESC.put("幼儿男性", "六七岁小男孩，声音稚嫩清脆活泼");
-        ROLE_DESC.put("非角色", "绘声绘色的讲述者");
-        ROLE_DESC.put("未知", "声音自然的成年角色");
-
-        DESIGN_VOICE.put("老年女性", "六十多岁的老太太，声音温和慈祥略带沙哑，语速偏慢，有岁月感");
-        DESIGN_VOICE.put("幼儿女性", "六七岁小女孩，声音稚嫩清脆，语速稍快，带点奶音");
-        DESIGN_VOICE.put("幼儿男性", "六七岁小男孩，声音稚嫩清脆，语速稍快，活泼");
-        DESIGN_VOICE.put("非角色", "绘声绘色的讲述者，语速中等，语气略带起伏，像在讲一个故事");
-
-        STYLE_TAG.put("老年女性", "苍老");
-        STYLE_TAG.put("幼儿女性", "稚嫩");
-        STYLE_TAG.put("幼儿男性", "稚嫩 正太音");
-        STYLE_TAG.put("非角色", "活泼");
+        PRESET_VOICE.put("青年女性", "茉莉");
+        PRESET_VOICE.put("老年女性", "茉莉");
+        PRESET_VOICE.put("幼儿女性", "冰糖");
     }
-    private static final String NARRATOR_VOICE = "冰糖";
+    /** 旁白固定预置音色「白桦」（男声） */
+    private static final String NARRATOR_VOICE = "白桦";
+    /** 对照约定：幼儿女性用冰糖、青年/老年女性用茉莉、其余（含未知）用苏打 */
     private static final String DEFAULT_VOICE_LABEL = "未知";
-    /** 置信度低于此值按「未识别」处理（兜底男声），避免低置信结果听起来像旁白 */
+    /** 置信度低于此值按「未识别」处理（走苏打），避免低置信结果乱换音色 */
     private static final float CONF_FALLBACK = 0.35f;
 
     private static TtsService instance;
@@ -120,7 +103,7 @@ public final class TtsService extends Service {
     static final class Unit {
         String text;
         int start;         // 提交文本内的起始字符偏移
-        boolean dialogue;  // true=引号内对话（分类+voicedesign），false=旁白（固定冰糖）
+        boolean dialogue;  // true=引号内对话（按分类选预置音色），false=旁白（固定白桦）
         String label;      // 预分类结果
         boolean narratorRead; // 分类为"非角色"→ 不换音色，合回旁白
     }
@@ -696,82 +679,17 @@ public final class TtsService extends Service {
     }
 
     private void fetchOnce(int seg, int gen, LinkedBlockingQueue<byte[]> q) throws Exception {
-        {
-            Unit u = units.get(seg);
-            String text = u.text;
-            String voice = NARRATOR_VOICE, design = null, model = MODEL;
-            String userMsg = null;
-            String tag = null;
-            if (u.dialogue) {
-                String label = u.label;
-                if (label == null) {
-                    // 低置信度/无法判定：兜底预置男声，不动用 voicedesign
-                    voice = PRESET_VOICE.get(DEFAULT_VOICE_LABEL);
-                    userMsg = buildDialogueDirection(null, null, u.start, u.text.length());
-                } else {
-                    String preset = PRESET_VOICE.get(label);
-                    if (preset != null) {
-                        // 预置音色也能接受 user 指令控语气（官方文档：语音风格指令放 user 消息）
-                        voice = preset;
-                        userMsg = buildDialogueDirection(label, null, u.start, u.text.length());
-                    } else {
-                        design = DESIGN_VOICE.get(label);
-                        model = MODEL_DESIGN;
-                        userMsg = buildDialogueDirection(label, design, u.start, u.text.length());
-                        tag = STYLE_TAG.get(label);
-                    }
-                }
-            }
-            fetchStream(text, model, voice, design, userMsg, tag, q, gen);
+        Unit u = units.get(seg);
+        String voice = NARRATOR_VOICE;
+        if (u.dialogue) {
+            String label = u.label == null ? DEFAULT_VOICE_LABEL : u.label;
+            voice = PRESET_VOICE.get(label);
+            if (voice == null) voice = PRESET_VOICE.get(DEFAULT_VOICE_LABEL);
         }
+        fetchStream(u.text, MODEL, voice, q, gen);
     }
 
-    /**
-     * 构造对话的导演式指令（user 消息）：
-     *   1) 音色设计（仅 voicedesign 模型需要，须放在最前面）
-     *   2) 【角色】固定人设（同一类别永远同一句，避免同一角色每句话音色飘）
-     *   3) 【场景】所在段落（去掉引文），让模型知道此刻发生了什么、和谁说话
-     *   4) 【指导】表演要求（由场景/标点粗推情绪语气）
-     * 之前只有 voicedesign 的类别才带 user 指令，预置音色（青年男/女、老年男、未知）
-     * 直接裸文本送给模型，没有场景也没有情绪提示；而旁白是长文本 + 完整标点，
-     * 模型能自己读出感情，所以对话听起来比旁白干。现在对话单元统一带场景 + 指导。
-     */
-    private String buildDialogueDirection(String label, String design, int start, int segLen) {
-        String role = label == null ? null : ROLE_DESC.get(label);
-        String scene = contextSnippet(start, segLen);
-        StringBuilder sb = new StringBuilder();
-        if (design != null && !design.isEmpty()) {
-            sb.append(design).append("。");
-        }
-        if (role != null && !role.isEmpty()) {
-            sb.append("【角色】").append(role).append("，声音身份固定不变。");
-        }
-        if (!scene.isEmpty()) {
-            sb.append("【场景】").append(scene).append("。");
-        }
-        sb.append("【指导】这是角色说出口的一句台词，要像真人说话一样自然：")
-          .append(moodHint(scene))
-          .append("；不要平铺直叙地念，不要播音腔，该有起伏、轻重、停顿和尾音。");
-        return sb.toString();
-    }
-
-    /** 根据场景文字粗推一个表演提示（语气/情绪），只作为导演指令的引导，不改变音色 */
-    private static String moodHint(String scene) {
-        if (scene == null) scene = "";
-        boolean hasSad = scene.contains("泪") || scene.contains("哭") || scene.contains("悲") || scene.contains("颤")
-                || scene.contains("伤") || scene.contains("哽咽");
-        boolean hasSoft = scene.contains("笑") || scene.contains("柔") || scene.contains("轻声") || scene.contains("低语")
-                || scene.contains("温柔") || scene.contains("叹");
-        boolean hasStrong = scene.contains("怒") || scene.contains("吼") || scene.contains("骂")
-                || scene.contains("喊") || scene.contains("惊") || scene.contains("急")
-                || scene.indexOf('！') >= 0;
-        if (hasSad) return "声音带一点颤抖或不稳的呼吸，语速偏慢，句尾稍稍放缓";
-        if (hasStrong) return "语气有力度、重音明确，情绪外放，该惊讶就惊讶、该发火就发火";
-        if (hasSoft) return "语气放轻、放柔，声音贴近，略带笑意或叹息感";
-        return "口语化、有轻有重，句内自然起伏";
-    }
-
-    /** 该段所在整段文字（用于分类模型输入 / 场景引导） */
+    /** 该段所在整段文字（用于分类模型输入） */
     private String paragraphAround(int start, int segLen) {
         String t = reportedText == null ? "" : reportedText;
         int a = Math.max(0, Math.min(start, t.length()));
@@ -781,36 +699,15 @@ public final class TtsService extends Service {
         return t.substring(a, b);
     }
 
-    /** 场景引导文本：所在段落，去掉引文本身，截断到 120 字 */
-    private String contextSnippet(int start, int segLen) {
-        String p = paragraphAround(start, segLen);
-        p = p.replace("\n", " ").replace("\r", " ").replace("\u3000", " ")
-             .replace("\u201c", "").replace("\u201d", "").trim();
-        if (p.length() > 120) p = p.substring(0, 120);
-        return p;
-    }
-
-    private void fetchStream(String text, String model, String voice, String design,
-                             String userMsg, String styleTag,
+    private void fetchStream(String text, String model, String voice,
                              LinkedBlockingQueue<byte[]> q, int gen) throws Exception {
         JSONArray msgs = new JSONArray();
         JSONObject audio = new JSONObject();
         audio.put("format", "pcm16");
-        // user 消息不仅是音色设计，也是可选的风格/表演指令：预置音色同样用它来控情绪
-        if (userMsg != null && !userMsg.isEmpty()) {
-            JSONObject u = new JSONObject();
-            u.put("role", "user");
-            u.put("content", userMsg);
-            msgs.put(u);
-        }
-        if (design == null) {
-            audio.put("voice", voice == null ? NARRATOR_VOICE : voice);
-        }
-        // 风格标签放 assistant 文本开头（官方：括号风格标签写在合成文本最前面）
-        String bodyText = (styleTag == null || styleTag.isEmpty()) ? text : "(" + styleTag + ")" + text;
+        audio.put("voice", voice == null ? NARRATOR_VOICE : voice);
         JSONObject m = new JSONObject();
         m.put("role", "assistant");
-        m.put("content", bodyText);
+        m.put("content", text);
         msgs.put(m);
 
         JSONObject body = new JSONObject();
