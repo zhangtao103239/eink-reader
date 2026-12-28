@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
         applicationId = "dev.zht.einkreader"
         minSdk = 28
