@@ -192,7 +192,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         }), Ui.weight1());
         toolbar.addView(btns);
 
-        // 听书按钮 = 第一行工具栏里的「听书」(点击起播/暂停/继续，停止只能从通知栏)
+        // 听书按钮 = 第一行工具栏里的「听书」：未播放时显示「听书」，播放/暂停中显示「停止」
         updateTtsButtons(TtsService.S_IDLE);
         toolbar.setVisibility(View.GONE);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
@@ -850,10 +850,20 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         String rest = text.substring(Math.min(base, chEnd), chEnd);
         autoAdvance = true;
         reading = true;
+        Prefs.setTtsActive(true);
+        Prefs.setTtsResumePath(path);
+        Prefs.setTtsResume(base);
+        if (!fromAuto && android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            // 没有通知权限：前台服务的通知不显示，锁屏/后台时通知栏的暂停/停止按钮会看不到
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2001);
+        }
         Intent it = new Intent(this, TtsService.class);
         it.setAction(TtsService.ACTION_START);
         it.putExtra(TtsService.EXTRA_TEXT, rest);
         it.putExtra(TtsService.EXTRA_BASE, base);
+        it.putExtra(TtsService.EXTRA_PATH, path);
         if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(it);
         else startService(it);
         updateTtsButtons(TtsService.S_WORKING);
@@ -888,13 +898,11 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         return t;
     }
 
-    /** 听书按钮：未开播→从本页播放；朗读中→暂停；已暂停→继续 */
+    /** 听书按钮：未开播→从本页播放；播放/暂停中→停止（暂停/继续在通知栏操作） */
     private void onTtsButton() {
         int st = TtsService.currentState();
-        if (st == TtsService.S_WORKING || st == TtsService.S_SPEAKING) {
-            pauseReading();
-        } else if (st == TtsService.S_PAUSED) {
-            resumeReading();
+        if (st == TtsService.S_WORKING || st == TtsService.S_SPEAKING || st == TtsService.S_PAUSED) {
+            stopReading();
         } else {
             startReadCurrentPage();
         }
@@ -917,6 +925,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private void stopReading() {
         autoAdvance = false;
         reading = false;
+        Prefs.setTtsActive(false);
         Intent it = new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP);
         startService(it);
         BgmPlayer.pause();
@@ -925,10 +934,8 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private void updateTtsButtons(int state) {
         if (ttsMenuBtn == null) return;
-        if (state == TtsService.S_SPEAKING || state == TtsService.S_WORKING) {
-            ttsMenuBtn.setText("暂停");
-        } else if (state == TtsService.S_PAUSED) {
-            ttsMenuBtn.setText("继续");
+        if (state == TtsService.S_SPEAKING || state == TtsService.S_WORKING || state == TtsService.S_PAUSED) {
+            ttsMenuBtn.setText("停止");
         } else {
             ttsMenuBtn.setText("听书");
         }

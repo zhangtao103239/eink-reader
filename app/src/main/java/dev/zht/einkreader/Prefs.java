@@ -79,6 +79,22 @@ final class Prefs {
     static boolean bgmOn() { return sp.getBoolean("bgmOn", true); }
     static void setBgmOn(boolean v) { sp.edit().putBoolean("bgmOn", v).apply(); }
 
+    /** 听书运行账本：service 正在听书时置 true（进程被杀后能知道要不要恢复） */
+    static boolean ttsActive() { return sp.getBoolean("ttsActive", false); }
+    static void setTtsActive(boolean v) { sp.edit().putBoolean("ttsActive", v).apply(); }
+
+    /** 听书续播位置：书籍路径 + 全书字符偏移 */
+    static String ttsResumePath() { return sp.getString("ttsResumePath", ""); }
+    static int ttsResumeOffset() { return sp.getInt("ttsResumeOffset", 0); }
+    static void setTtsResume(int globalOffset) {
+        if (sp == null) return;
+        sp.edit().putInt("ttsResumeOffset", Math.max(0, globalOffset)).apply();
+    }
+    static void setTtsResumePath(String path) {
+        if (sp == null) return;
+        sp.edit().putString("ttsResumePath", path == null ? "" : path).apply();
+    }
+
     /** 左滑右滑都翻到下一页 */
     static boolean swipeBothNext() { return sp.getBoolean("swipeBothNext", false); }
     static void setSwipeBothNext(boolean v) { sp.edit().putBoolean("swipeBothNext", v).apply(); }

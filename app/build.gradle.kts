@@ -14,8 +14,8 @@ android {
         applicationId = "dev.zht.einkreader"
         minSdk = 28
         targetSdk = 34
-        versionCode = 37
-        versionName = "2.9.2"
+        versionCode = 38
+        versionName = "2.10.0"
     }
 
     signingConfigs {
@@ -50,5 +50,5 @@ android {
 }
 
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation(files("$rootDir/libs/onnxruntime-android-1.20.0.aar"))
 }
