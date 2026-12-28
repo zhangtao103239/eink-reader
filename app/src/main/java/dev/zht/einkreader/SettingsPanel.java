@@ -38,10 +38,14 @@ final class SettingsPanel {
         View view;
         TextView fontLabel;
         EditText ttsKeyEdit;
+        EditText ttsKeyDsEdit;
+        TextView ttsProviderBtn;
         View pickerView;
 
         void refreshTtsKey() {
             if (ttsKeyEdit != null) ttsKeyEdit.setText(Prefs.ttsKey());
+            if (ttsKeyDsEdit != null) ttsKeyDsEdit.setText(Prefs.ttsKeyDeepSeek());
+            if (ttsProviderBtn != null) ttsProviderBtn.setText(ttsProviderLabel());
         }
 
         void refreshFont(Context c) {
@@ -329,7 +333,24 @@ final class SettingsPanel {
         box.addView(gap(a, 6));
         box.addView(toggle[6]);
 
-        // 听书 API Key
+        // 听书提供商
+        box.addView(gap(a, 14));
+        box.addView(Ui.text(a, "听书提供商（点击切换）", 15));
+        final TextView provBtn = Ui.btn(a, ttsProviderLabel(), null);
+        provBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setTtsProvider((Prefs.ttsProvider() + 1) % 3);
+                provBtn.setText(ttsProviderLabel());
+                cb.changed();
+            }
+        });
+        panel.ttsProviderBtn = provBtn;
+        LinearLayout.LayoutParams plp = Ui.matchWrap();
+        plp.setMargins(0, Ui.dp(a, 6), 0, 0);
+        box.addView(provBtn, plp);
+        box.addView(Ui.text(a, "MiMo：白桦(旁白)/冰糖/茉莉/苏打；DeepSeek：tide(男)/stella(女)；混用：旁白用 DeepSeek tide，对话用 MiMo", 12));
+
+        // 听书 API Key（MiMo）
         box.addView(gap(a, 14));
         box.addView(Ui.text(a, "听书 API Key（MiMo TTS，自行填写）", 15));
         final EditText keyEdit = new EditText(a);
@@ -353,6 +374,31 @@ final class SettingsPanel {
                 cb.changed();
             }
         }), slp);
+
+        // 听书 API Key（DeepSeek）
+        box.addView(gap(a, 10));
+        box.addView(Ui.text(a, "听书 API Key（DeepSeek TTS，自行填写）", 15));
+        final EditText dsKeyEdit = new EditText(a);
+        dsKeyEdit.setSingleLine(true);
+        dsKeyEdit.setTextSize(14);
+        dsKeyEdit.setTextColor(Ui.BLACK);
+        dsKeyEdit.setBackground(Ui.borderBg(a));
+        dsKeyEdit.setPadding(Ui.dp(a, 10), Ui.dp(a, 8), Ui.dp(a, 10), Ui.dp(a, 8));
+        dsKeyEdit.setText(Prefs.ttsKeyDeepSeek());
+        dsKeyEdit.setHint("粘贴 DeepSeek API Key");
+        dsKeyEdit.setHintTextColor(0xFF888888);
+        panel.ttsKeyDsEdit = dsKeyEdit;
+        LinearLayout.LayoutParams dlp = Ui.matchWrap();
+        dlp.setMargins(0, Ui.dp(a, 6), 0, 0);
+        box.addView(dsKeyEdit, dlp);
+        LinearLayout.LayoutParams dlp2 = Ui.matchWrap();
+        dlp2.setMargins(0, Ui.dp(a, 6), 0, 0);
+        box.addView(Ui.btn(a, "保存 DeepSeek API Key", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setTtsKeyDeepSeek(dsKeyEdit.getText() == null ? "" : dsKeyEdit.getText().toString());
+                cb.changed();
+            }
+        }), dlp2);
 
         // 字体
         box.addView(gap(a, 14));
@@ -530,6 +576,10 @@ final class SettingsPanel {
     private static String tapBothLabel() { return "左右点击都到下一页：" + (Prefs.tapBothNext() ? "开" : "关"); }
     private static String swipeBothLabel() { return "左滑右滑都到下一页：" + (Prefs.swipeBothNext() ? "开" : "关"); }
     private static String bgmLabel() { return "听书时播放背景音乐：" + (Prefs.bgmOn() ? "开" : "关"); }
+    private static String ttsProviderLabel() {
+        String[] n = Prefs.ttsProviderNames();
+        return "当前提供商：" + n[Prefs.ttsProvider()];
+    }
     private static String fullscreenLabel() { return "沉浸式全屏（隐藏系统栏）：" + (Prefs.fullscreen() ? "开" : "关"); }
 
     private static View gap(Activity a, int dp) {

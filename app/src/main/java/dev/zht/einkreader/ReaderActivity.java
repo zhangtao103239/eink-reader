@@ -841,9 +841,15 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private void startReadCurrentPage(boolean fromAuto) {
         if (text == null || curLayout == null || chapters.isEmpty()) return;
-        String apiKey = Prefs.ttsKey();
-        if (!fromAuto && (apiKey == null || apiKey.trim().isEmpty())) {
-            toast("请先在「设置」里填写听书 API Key");
+        int prov = Prefs.ttsProvider();
+        boolean needMimo = prov == Prefs.TTS_MIMO || prov == Prefs.TTS_HYBRID;
+        boolean needDs = prov == Prefs.TTS_DEEPSEEK || prov == Prefs.TTS_HYBRID;
+        boolean missingMimo = needMimo && (Prefs.ttsKey() == null || Prefs.ttsKey().trim().isEmpty());
+        boolean missingDs = needDs && (Prefs.ttsKeyDeepSeek() == null || Prefs.ttsKeyDeepSeek().trim().isEmpty());
+        if (!fromAuto && (missingMimo || missingDs)) {
+            toast(missingDs && missingMimo ? "请先在「设置」里填写听书 API Key（MiMo 和 DeepSeek）"
+                    : missingDs ? "请先在「设置」里填写 DeepSeek TTS API Key"
+                    : "请先在「设置」里填写听书 API Key");
             showSettings();
             return;
         }
