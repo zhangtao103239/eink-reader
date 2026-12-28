@@ -74,6 +74,10 @@ app/src/main/java/dev/zht/einkreader/
 - **内嵌分类模型**：`VoiceClassifier.java` 用 ONNX Runtime（onnxruntime-android 1.20.0）加载 `assets/tts/model_int8.onnx`（MiniRBT-H256 多任务 int8 量化，10.7MB）+ `vocab.txt`，按 `predict.py` 相同输入模板（【“……”】整段 + 目标引文）分类；**实测 torch 与 onnx 输出最大偏差 2.4e-7，int8 与 fp32 概率差 ≤0.014**。
 - **按类别选音色（v2.10.1，全部预置音色，无 voicedesign）**：**旁白固定「白桦」（男声）；对话按内嵌分类模型结果映射：幼儿女性→冰糖、青年女性/老年女性→茉莉、其余（男/未知/低置信度）→苏打**；非角色与短引号不拆，合回旁白。
 - **对话不再带 user 指令（v2.10.1）**：统一走 `mimo-v2.5-tts` 预置音色，裸文本提交（请求里只有 assistant 文本 + audio.voice），不再用 voicedesign，也不再拼【角色】【场景】【指导】或 `(风格)` 标签；v2.10.0 的导演指令实测更做作，已去掉。
+- **章节标题独立生成 TTS + 段落间隔（v2.10.2）**：
+  - `TtsService` 先按行处理：**章节标题行（`ChapterSplitter.isHeading`）单独成为一个朗读单元**，不和前后正文合并（不再把标题和正文拼在一次请求里）；同一行内再按引号拆旁白/对话、超长按句末切。
+  - 单元之间插入静音：**标题后 450ms、换段落后 320ms、章末 300ms**（PCM 静音帧写入 AudioTrack，暂停时也会停住）。
+  - 修复「读完一章自动停止」：`onProgress` 报章末偏移（== 下一章 start）时 `syncPageToGlobalOffset` 会提前把 `curChapter` 推到下一章，随后 `onAllDone` 再 `curChapter+1` 就跳过一章、且可能被误判成最后一章；现在用 `ttsChapter` 记录提交 TTS 的章号，`onAllDone` 按 `ttsChapter+1` 续播，进度也被钳制在提交章范围内。
 - **按引号拆朗读单元（v2.3.0）**：先按句末标点/长度切 span，再把每个 span 按 `“…”` 拆成单元——引号**内**（不含引号符号）→ 对话单元，走分类模型 + voicedesign 音色；引号**外**（叙述、说话人提示）→ 旁白单元，固定「冰糖」。分类模型仍用**整段含引号外上下文**（与 `predict.py` 训练模板一致）；同时把引号外的段落文字作为「场景」塞进 voicedesign 的 user 指令里。
 - **并发预取 3 段**：`PREFETCH = 3`，播放到第 i 段时补发第 i+3 段，播放不卡。
 - **翻页进度按播放头真实比例**（v2.5.2）：`reportUnitProgress()` 用 `getPlaybackHeadPosition()` 相对单元起始帧算比例，单元读完再补一次末尾偏移（之前的 ArrayDeque 边界法只在单元末报一次，翻页太晚）。

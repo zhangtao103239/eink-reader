@@ -72,6 +72,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private SettingsPanel.Panel settingsPanel;
     private boolean reading = false;    // 听书进行中（锁定翻页）
     private boolean autoAdvance = false; // 读完一页自动翻页继续
+    private int ttsChapter = -1;         // 当前提交给 TTS 的章号（章末进度不会污染这个值）
     private TextView ttsMenuBtn;
     private long lastVolumeDownTime = 0L;
     private static final long VOLUME_DEBOUNCE_MS = 350L;
@@ -92,11 +93,17 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
                 updateTtsButtons(TtsService.S_IDLE);
                 return;
             }
-            if (curChapter + 1 < chapters.size()) {
-                openChapter(curChapter + 1, 0);
+            // 注意：章末进度偏移 == 下一章 start，syncPageToGlobalOffset 可能已把 curChapter 推到下一章；
+            // 要用提交 TTS 时的 ttsChapter 来续，否则会跳章/误判读到末尾而停止。
+            int cur = ttsChapter >= 0 ? ttsChapter : curChapter;
+            int next = cur + 1;
+            if (next < chapters.size()) {
+                ttsChapter = next;
+                openChapter(next, 0);
                 startReadCurrentPage(true);
             } else {
                 autoAdvance = false;
+                ttsChapter = -1;
                 updateTtsButtons(TtsService.S_IDLE);
                 toast("全书读完了");
             }
@@ -105,6 +112,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             updateTtsButtons(TtsService.S_IDLE);
             reading = false;
             autoAdvance = false;
+            ttsChapter = -1;
             toast("听书失败：" + msg);
         }
     };
@@ -113,6 +121,11 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private void syncPageToGlobalOffset(int g) {
         if (text == null || curLayout == null || chapters.isEmpty()) return;
         g = Math.max(0, Math.min(g, Math.max(0, text.length() - 1)));
+        // 章末边界偏移会等于下一章 start，钳在提交章内，避免界面提前跳章
+        if (ttsChapter >= 0 && ttsChapter < chapters.size()) {
+            int chEnd = chapters.get(ttsChapter).end;
+            if (g >= chEnd) g = Math.max(chapters.get(ttsChapter).start, chEnd - 1);
+        }
         int ci = chapterIndexFor(g);
         if (ci != curChapter) {
             // 跨页/跨章：定位到该章内对应页
@@ -848,6 +861,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             return;
         }
         String rest = text.substring(Math.min(base, chEnd), chEnd);
+        ttsChapter = curChapter;
         autoAdvance = true;
         reading = true;
         Prefs.setTtsActive(true);
@@ -924,6 +938,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private void stopReading() {
         autoAdvance = false;
+        ttsChapter = -1;
         reading = false;
         Prefs.setTtsActive(false);
         Intent it = new Intent(this, TtsService.class).setAction(TtsService.ACTION_STOP);
@@ -1095,6 +1110,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         TtsService.setListener(ttsListener);
         if (TtsService.isRunning()) {
             reading = true;
+            autoAdvance = true;
             updateTtsButtons(TtsService.currentState());
             // 只有在"正在朗读"时才跳回 TTS 位置；已暂停时不要强行跳页
             // （否则用户在暂停期间翻到别处，锁屏/解锁会被拉回暂停时的旧位置）

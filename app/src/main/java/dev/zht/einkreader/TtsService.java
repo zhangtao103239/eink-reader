@@ -106,6 +106,8 @@ public final class TtsService extends Service {
         boolean dialogue;  // true=引号内对话（按分类选预置音色），false=旁白（固定白桦）
         String label;      // 预分类结果
         boolean narratorRead; // 分类为"非角色"→ 不换音色，合回旁白
+        boolean heading;   // 章节标题行：独立成一个朗读单元（不和正文合并）
+        int gapAfterMs;    // 本单元播完后的静音间隔（段落 320ms / 标题 450ms / 章末 300ms）
     }
 
     /** 每次 start / stop / 销毁都递增：旧会话的预取、播放线程据此自行退出，避免误伤新会话 */
@@ -349,71 +351,47 @@ public final class TtsService extends Service {
         }, "tts-prepare").start();
     }
 
-    /** 后台线程：切分 → 分类（判定非角色/短引号）→ 合并旁白 → 起预取与播放 */
+    /** 后台线程：按行切分（标题行独立单元）→ 按引号拆 → 分类 → 合并旁白 → 算段落静音 → 起预取与播放 */
     private void prepareAndPlay(final String text, final int gen, final int startId) {
         if (!alive(gen)) return;
-        // 1) 按引号拆（引号内 < 3 字不拆）
-        List<Unit> raw = new ArrayList<>();
-        splitByQuote(text, 0, text.length(), raw);
-        // 2) 超长单元按句末切
-        List<Unit> split = new ArrayList<>();
-        for (Unit u : raw) {
-            if (u.text.length() > MAX_SEG) {
-                List<int[]> parts = splitSpans(u.text, MAX_SEG);
-                for (int[] sp : parts) {
-                    Unit n = new Unit();
-                    n.text = u.text.substring(sp[0], sp[1]);
-                    n.start = u.start + sp[0];
-                    n.dialogue = u.dialogue;
-                    split.add(n);
-                }
-            } else {
-                split.add(u);
-            }
-        }
-        // 3) 预分类：非角色 → 合回旁白（旁白一路念到尾，不换音色）
         VoiceClassifier vc = VoiceClassifier.get(getApplicationContext());
-        for (Unit u : split) {
-            if (!u.dialogue) continue;
-            if (!alive(gen)) return;
-            VoiceClassifier.Result r = vc == null ? null : vc.classify(paragraphAround(u.start, u.text.length()), u.text);
-            if (r == null || r.conf < CONF_FALLBACK) {
-                u.label = null;   // null = 未识别，fetch 时兜底男声预置音色
-            } else if ("non_dialogue".equals(r.quoteClass)) {
-                u.narratorRead = true;   // 非角色不换音色，合回旁白
-            } else {
-                u.label = r.label;
-            }
-        }
-        // 4) 合并相邻"旁白 + 非角色"单元（不超 MAX_SEG）
         List<Unit> merged = new ArrayList<>();
-        Unit acc = null;
-        for (Unit u : split) {
-            boolean narr = !u.dialogue || u.narratorRead;
-            if (narr) {
-                if (acc == null) {
-                    acc = new Unit();
-                    acc.start = u.start;
-                    acc.text = u.text;
-                    acc.dialogue = false;
-                    acc.narratorRead = true;
-                } else if (u.start + u.text.length() - acc.start > MAX_SEG) {
-                    merged.add(acc);
-                    acc = new Unit();
-                    acc.start = u.start;
-                    acc.text = u.text;
-                    acc.dialogue = false;
-                    acc.narratorRead = true;
-                } else {
-                    acc.text = text.substring(acc.start, Math.min(u.start + u.text.length(), text.length()));
+        int n = text.length();
+        int pos = 0;
+        while (pos <= n) {
+            if (!alive(gen)) return;
+            int nl = text.indexOf('\n', pos);
+            int le = nl < 0 || nl > n ? n : nl;
+            if (le > pos) {
+                String line = text.substring(pos, le);
+                if (!line.trim().isEmpty()) {
+                    if (ChapterSplitter.isHeading(line)) {
+                        // 章节标题行：独立成一个朗读单元（不和正文合并，单独一次 TTS 请求）
+                        Unit h = makeUnit(text, pos, le, false);
+                        if (h != null) { h.heading = true; merged.add(h); }
+                    } else {
+                        merged.addAll(splitLine(text, pos, le, vc, gen));
+                    }
                 }
-            } else {
-                if (acc != null) { merged.add(acc); acc = null; }
-                merged.add(u);
+            }
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+        if (!alive(gen)) return;
+        if (merged.isEmpty()) { main.post(stopSelfRunnable); return; }
+
+        // 单元间隔：标题后 450ms；换行（新段落）后 320ms；章末 300ms
+        for (int i = 0; i < merged.size(); i++) {
+            Unit u = merged.get(i);
+            if (u.heading) { u.gapAfterMs = 450; continue; }
+            if (i == merged.size() - 1) { u.gapAfterMs = 300; continue; }
+            int uEnd = u.start + u.text.length();
+            int nextStart = merged.get(i + 1).start;
+            if (nextStart > uEnd) {
+                String between = text.substring(Math.min(uEnd, n), Math.min(nextStart, n));
+                if (between.indexOf('\n') >= 0) u.gapAfterMs = 320;
             }
         }
-        if (acc != null) merged.add(acc);
-        if (!alive(gen)) return;
 
         synchronized (this) {
             units = merged;
@@ -425,11 +403,70 @@ public final class TtsService extends Service {
                 segDoneFlags.add(new boolean[]{false});
             }
         }
-        if (unitCount == 0) { main.post(stopSelfRunnable); return; }
         startFetcherPool(gen);
         Thread t = new Thread(new Runnable() { @Override public void run() { playLoop(gen); } }, "tts-play");
         consumer = t;
         t.start();
+    }
+
+    /** 单行切分：按引号拆旁白/对话（<3 字不拆）→ 超长按句末切 → ONNX 分类 → 行内合并相邻旁白 */
+    private List<Unit> splitLine(String text, int from, int to, VoiceClassifier vc, int gen) {
+        List<Unit> raw = new ArrayList<>();
+        splitByQuote(text, from, to, raw);
+        List<Unit> split = new ArrayList<>();
+        for (Unit u : raw) {
+            if (u.text.length() > MAX_SEG) {
+                for (int[] sp : splitSpans(u.text, MAX_SEG)) {
+                    Unit nu = new Unit();
+                    nu.text = u.text.substring(sp[0], sp[1]);
+                    nu.start = u.start + sp[0];
+                    nu.dialogue = u.dialogue;
+                    split.add(nu);
+                }
+            } else {
+                split.add(u);
+            }
+        }
+        for (Unit u : split) {
+            if (!u.dialogue) continue;
+            if (!alive(gen)) return split;
+            VoiceClassifier.Result r = vc == null ? null : vc.classify(paragraphAround(u.start, u.text.length()), u.text);
+            if (r == null || r.conf < CONF_FALLBACK) {
+                u.label = null;   // 未识别，fetch 时兜底苏打
+            } else if ("non_dialogue".equals(r.quoteClass)) {
+                u.narratorRead = true;   // 非角色不换音色，合回旁白
+            } else {
+                u.label = r.label;
+            }
+        }
+        List<Unit> out = new ArrayList<>();
+        Unit acc = null;
+        for (Unit u : split) {
+            boolean narr = !u.dialogue || u.narratorRead;
+            if (narr) {
+                if (acc == null) {
+                    acc = new Unit();
+                    acc.start = u.start;
+                    acc.text = u.text;
+                    acc.dialogue = false;
+                    acc.narratorRead = true;
+                } else if (u.start + u.text.length() - acc.start > MAX_SEG) {
+                    out.add(acc);
+                    acc = new Unit();
+                    acc.start = u.start;
+                    acc.text = u.text;
+                    acc.dialogue = false;
+                    acc.narratorRead = true;
+                } else {
+                    acc.text = text.substring(acc.start, Math.min(u.start + u.text.length(), text.length()));
+                }
+            } else {
+                if (acc != null) { out.add(acc); acc = null; }
+                out.add(u);
+            }
+        }
+        if (acc != null) out.add(acc);
+        return out;
     }
 
     private final Runnable stopSelfRunnable = new Runnable() {
@@ -610,14 +647,19 @@ public final class TtsService extends Service {
     }
 
     private static void addUnit(List<Unit> out, String text, int a, int b, boolean dialogue) {
+        Unit u = makeUnit(text, a, b, dialogue);
+        if (u != null) out.add(u);
+    }
+
+    private static Unit makeUnit(String text, int a, int b, boolean dialogue) {
         while (a < b && Character.isWhitespace(text.charAt(a))) a++;
         while (b > a && Character.isWhitespace(text.charAt(b - 1))) b--;
-        if (b <= a) return;
+        if (b <= a) return null;
         Unit u = new Unit();
         u.text = text.substring(a, b);
         u.start = a;
         u.dialogue = dialogue;
-        out.add(u);
+        return u;
     }
 
     // ---------------- 取音频 ----------------
@@ -807,6 +849,7 @@ public final class TtsService extends Service {
 
             long totalFramesBefore = 0;
             int lastProgressChar = -1;
+            byte[] silence = new byte[SR * 2];   // 1 秒 16bit 单声道静音
 
             for (int seg = 0; seg < unitCount && alive(gen); seg++) {
                 LinkedBlockingQueue<byte[]> q = segQueues.get(seg);
@@ -843,6 +886,20 @@ public final class TtsService extends Service {
                 // 单元读完后，确保把该单元末尾偏移报出去
                 int endOff = uu.start + uu.text.length();
                 if (endOff != lastProgressChar) { postProgress(endOff); lastProgressChar = endOff; }
+                // 单元之间的停顿：章节标题后 / 换段落后 / 章末
+                int gapMs = uu.gapAfterMs;
+                if (gapMs > 0 && alive(gen)) {
+                    int gapBytes = Math.min(silence.length, gapMs * SR * 2 / 1000);
+                    int go = 0;
+                    while (go < gapBytes && alive(gen)) {
+                        handlePause(tr);
+                        if (paused) { sleepQuiet(20); continue; }
+                        int w = tr.write(silence, go, Math.min(4096, gapBytes - go), AudioTrack.WRITE_BLOCKING);
+                        if (w > 0) { go += w; segFramesWritten += w / 2; }
+                        else sleepQuiet(10);
+                    }
+                    totalFramesBefore += gapBytes / 2;
+                }
             }
 
             if (alive(gen)) {
