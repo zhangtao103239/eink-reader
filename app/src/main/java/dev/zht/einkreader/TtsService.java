@@ -423,13 +423,15 @@ public final class TtsService extends Service {
         for (Unit u : raw) {
             if (u.text.length() > MAX_SEG) {
                 for (int[] sp : splitSpans(u.text, MAX_SEG)) {
+                    String segText = u.text.substring(sp[0], sp[1]);
+                    if (!hasSpeakable(segText)) continue;   // 跳过纯标点/省略号段
                     Unit nu = new Unit();
-                    nu.text = u.text.substring(sp[0], sp[1]);
+                    nu.text = segText;
                     nu.start = u.start + sp[0];
                     nu.dialogue = u.dialogue;
                     split.add(nu);
                 }
-            } else {
+            } else if (hasSpeakable(u.text)) {
                 split.add(u);
             }
         }
@@ -667,8 +669,10 @@ public final class TtsService extends Service {
         while (a < b && Character.isWhitespace(text.charAt(a))) a++;
         while (b > a && Character.isWhitespace(text.charAt(b - 1))) b--;
         if (b <= a) return null;
+        String s = text.substring(a, b);
+        if (!hasSpeakable(s)) return null;   // 纯标点/省略号/符号段不朗读
         Unit u = new Unit();
-        u.text = text.substring(a, b);
+        u.text = s;
         u.start = a;
         u.dialogue = dialogue;
         return u;
@@ -730,6 +734,16 @@ public final class TtsService extends Service {
         } finally {
             done[0] = true;
         }
+    }
+
+    /** 文本是否含有可朗读的字符（中英文/数字）；纯标点、省略号、破折号等返回 false */
+    static boolean hasSpeakable(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c)) return true;
+        }
+        return false;
     }
 
     /** 旁白朗读时去掉双引号（TTS 对引号会插入奇怪间隔）；对话单元保留原样 */
