@@ -70,26 +70,32 @@ public final class TtsService extends Service {
     private static final int PREFETCH = 3;       // 同时预取的单元数
 
     // 音色表（全部走预置音色，不用 voicedesign）：
-    //   旁白         → 白桦（男声，讲故事）
-    //   幼儿女性     → 冰糖（女童声）
-    //   青年女性 / 老年女性 → 茉莉
-    //   其余男性 / 未知     → 苏打
+    //   旁白                 → 白桦（男声，讲故事）
+    //   女性（含幼儿女性）   → 茉莉
+    //   其余男性 / 未知       → 苏打
     private static final Map<String, String> PRESET_VOICE = new HashMap<>();
     static {
+        PRESET_VOICE.put("茉莉", "茉莉");
+        PRESET_VOICE.put("苏打", "苏打");
+        PRESET_VOICE.put("女性", "茉莉");
         PRESET_VOICE.put("青年男性", "苏打");
         PRESET_VOICE.put("老年男性", "苏打");
         PRESET_VOICE.put("幼儿男性", "苏打");
         PRESET_VOICE.put("未知", "苏打");
         PRESET_VOICE.put("青年女性", "茉莉");
         PRESET_VOICE.put("老年女性", "茉莉");
-        PRESET_VOICE.put("幼儿女性", "冰糖");
+        PRESET_VOICE.put("幼儿女性", "茉莉");
     }
     /** 旁白固定预置音色「白桦」（男声） */
     private static final String NARRATOR_VOICE = "白桦";
-    /** 对照约定：幼儿女性用冰糖、青年/老年女性用茉莉、其余（含未知）用苏打 */
+    /** 默认兑底标签：未知 → 苏打 */
     private static final String DEFAULT_VOICE_LABEL = "未知";
-    /** 置信度低于此值按「未识别」处理（走苏打），避免低置信结果乱换音色 */
-    private static final float CONF_FALLBACK = 0.35f;
+    /** 音色置信度低于此值时改用性别辅助头兜底 */
+    private static final float CONF_FALLBACK = 0.70f;
+    /** 性别头判为 female 且置信度不低于此值时，兜底用茉莉 */
+    private static final float GENDER_FALLBACK = 0.60f;
+    /** qc 头判定为 non_dialogue 且置信度不低于此值时，合回旁白 */
+    private static final float QC_NON_DIALOGUE_THRESHOLD = 0.50f;
 
     private static TtsService instance;
     private static Listener listener;
@@ -434,12 +440,18 @@ public final class TtsService extends Service {
             if (!u.dialogue) continue;
             if (!alive(gen)) return split;
             VoiceClassifier.Result r = vc == null ? null : vc.classify(paragraphAround(u.start, u.text.length()), u.text);
-            if (r == null || r.conf < CONF_FALLBACK) {
+            if (r == null) {
                 u.label = null;   // 未识别，fetch 时兜底苏打
-            } else if ("non_dialogue".equals(r.quoteClass)) {
+            } else if ("non_dialogue".equals(r.quoteClass) && r.qcConf >= QC_NON_DIALOGUE_THRESHOLD) {
                 u.narratorRead = true;   // 非角色不换音色，合回旁白
-            } else {
+            } else if ("uncertain".equals(r.quoteClass)) {
+                u.label = null;   // uncertain → 苏打
+            } else if (r.conf >= CONF_FALLBACK) {
                 u.label = r.label;
+            } else if ("female".equals(r.gender) && r.genderConf >= GENDER_FALLBACK) {
+                u.label = "茉莉";   // 音色头低置信，用性别头兜底
+            } else {
+                u.label = null;   // 低置信 → 苏打
             }
         }
         List<Unit> out = new ArrayList<>();
@@ -734,7 +746,8 @@ public final class TtsService extends Service {
                 dsVoice = "tide";
             } else {
                 String label = u.label == null ? DEFAULT_VOICE_LABEL : u.label;
-                dsVoice = ("幼儿女性".equals(label) || "青年女性".equals(label) || "老年女性".equals(label))
+                dsVoice = ("茉莉".equals(label) || "女性".equals(label) || "幼儿女性".equals(label)
+                        || "青年女性".equals(label) || "老年女性".equals(label))
                         ? "stella" : "tide";
             }
             fetchDeepSeek(u.text, dsVoice, q, gen);

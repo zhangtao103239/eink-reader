@@ -71,8 +71,8 @@ app/src/main/java/dev/zht/einkreader/
 - **自动续播**：读完当前页自动翻到下一页（或下一章）从页首继续，直到全书读完或手动停止；**播放中锁定翻页**（点击/滑动/音量键翻页会提示「听书中，请先停止播放再翻页」，暂停时允许浏览）。
 - **按章整段提交（v2.0.0）**：一次把整章剩余文本交给 TtsService，服务按句切成 ≤100 字段落顺序请求，不会在跨页处把一句话切两段；界面只按进度（字符偏移）自动翻页（`onProgress` → `syncPageToGlobalOffset`）。
 - **并发预取**：同时开 2 个 fetch 线程（保持 2 段预取），保证"读完当前句之前下一句请求已发出"，播放不卡顿。
-- **内嵌分类模型**：`VoiceClassifier.java` 用 ONNX Runtime（onnxruntime-android 1.20.0）加载 `assets/tts/model_int8.onnx`（MiniRBT-H256 多任务 int8 量化，10.7MB）+ `vocab.txt`，按 `predict.py` 相同输入模板（【“……”】整段 + 目标引文）分类；**实测 torch 与 onnx 输出最大偏差 2.4e-7，int8 与 fp32 概率差 ≤0.014**。
-- **按类别选音色（v2.10.1，全部预置音色，无 voicedesign）**：**旁白固定「白桦」（男声）；对话按内嵌分类模型结果映射：幼儿女性→冰糖、青年女性/老年女性→茉莉、其余（男/未知/低置信度）→苏打**；非角色与短引号不拆，合回旁白。
+- **内嵌分类模型**：`VoiceClassifier.java` 用 ONNX Runtime（onnxruntime-android 1.20.0）加载 `assets/tts/model_int8.onnx`（MiniRBT-H256 多任务 int8 量化，11.1MB）+ `vocab.txt`，按相同输入模板（【“……”】整段 + 目标引文）分类。新模型输出 `logits_qc(3) / logits_voice(3) / logits_gender(3) / logits_age(5)`：qc 判对话/非对话/不确定（阈值 0.50），音色头判 冰糖/茉莉/苏打（冰糖并入茉莉，阈值 0.70），音色低置信时用性别头 female(阈值 0.60) 兜底；320 条评测集最终音色准确率 88.4%（旧模型 72.5%）。
+- **按类别选音色（全部预置音色，无 voicedesign）**：**旁白固定「白桦」（男声）；对话按内嵌分类模型结果映射：女性→茉莉、男性/未知/低置信度→苏打**；非角色与短引号不拆，合回旁白。
 - **对话不再带 user 指令（v2.10.1）**：统一走 `mimo-v2.5-tts` 预置音色，裸文本提交（请求里只有 assistant 文本 + audio.voice），不再用 voicedesign，也不再拼【角色】【场景】【指导】或 `(风格)` 标签；v2.10.0 的导演指令实测更做作，已去掉。
 - **听书提供商可选（v2.10.3）**：`设置 → 听书` 里点击「当前提供商」循环切换：
   - `MiMo TTS`（默认）：`mimo-v2.5-tts` 预置音色（白桦/冰糖/茉莉/苏打），需填 MiMo API Key；

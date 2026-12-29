@@ -18,15 +18,21 @@ import java.util.Map;
 /**
  * 说话人音色分类：MiniRBT-H256 多任务模型（ONNX int8，assets/tts/model_int8.onnx）。
  * 输入走与训练一致的模板：【“目标引文”】 整段上下文 + " 目标引文：引文"。
+ *
+ * 模型输出（顺序固定）：logits_qc(3) / logits_voice(3) / logits_gender(3) / logits_age(5)。
+ * 音色头 3 类为 冰糖 / 茉莉 / 苏打；业务已忽略「冰糖」（幼儿女性），统一并入茉莉。
  */
 final class VoiceClassifier {
-    static final String[] LABELS6 = {"幼儿女性", "幼儿男性", "青年男性", "青年女性", "老年男性", "老年女性", "非角色", "未知"};
     private static final int MAX_LEN = 256;
+    private static final int VOICE_SUODA = 2;   // logits_voice: 0=冰糖 1=茉莉 2=苏打
 
     static final class Result {
-        String label;
-        float conf;
-        String quoteClass;
+        String label;        // 预置音色名：茉莉 / 苏打
+        float conf;          // 音色头置信度
+        String quoteClass;   // dialogue / non_dialogue / uncertain
+        float qcConf;        // qc 头置信度
+        String gender;       // male / female / unknown（辅助头，音色低置信时兜底）
+        float genderConf;    // 性别头置信度
     }
 
     private final BertTokenizer tok;
@@ -56,7 +62,7 @@ final class VoiceClassifier {
     }
 
     private static byte[] readAll(InputStream in) throws Exception {
-        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(12 * 1024 * 1024);
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(16 * 1024 * 1024);
         byte[] b = new byte[65536];
         int n;
         while ((n = in.read(b)) > 0) bos.write(b, 0, n);
@@ -81,14 +87,19 @@ final class VoiceClassifier {
             feed.put("input_ids", tIds);
             feed.put("attention_mask", tMask);
             try (OrtSession.Result r = session.run(feed)) {
-                float[] logits6 = readFloats(r.get(0));
-                float[] logitsQc = readFloats(r.get(3));
-                int bi = argmax(logits6);
+                float[] logitsQc = readFloats(r.get(0));
+                float[] logitsVoice = readFloats(r.get(1));
+                float[] logitsGender = readFloats(r.get(2));
                 int qi = argmax(logitsQc);
+                int vi = argmax(logitsVoice);
+                int gi = argmax(logitsGender);
                 Result out = new Result();
-                out.label = LABELS6[bi];
-                out.conf = softmaxAt(logits6, bi);
+                out.label = vi == VOICE_SUODA ? "苏打" : "茉莉";   // 冰糖(0) 已忽略，并入茉莉
+                out.conf = softmaxAt(logitsVoice, vi);
                 out.quoteClass = qi == 0 ? "dialogue" : (qi == 1 ? "non_dialogue" : "uncertain");
+                out.qcConf = softmaxAt(logitsQc, qi);
+                out.gender = gi == 0 ? "male" : (gi == 1 ? "female" : "unknown");
+                out.genderConf = softmaxAt(logitsGender, gi);
                 return out;
             } finally {
                 tIds.close();
