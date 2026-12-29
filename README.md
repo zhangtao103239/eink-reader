@@ -74,10 +74,7 @@ app/src/main/java/dev/zht/einkreader/
 - **内嵌分类模型**：`VoiceClassifier.java` 用 ONNX Runtime（onnxruntime-android 1.20.0）加载 `assets/tts/model_int8.onnx`（MiniRBT-H256 多任务 int8 量化，11.1MB）+ `vocab.txt`，按相同输入模板（【“……”】整段 + 目标引文）分类。新模型输出 `logits_qc(3) / logits_voice(3) / logits_gender(3) / logits_age(5)`：qc 判对话/非对话/不确定（阈值 0.50），音色头判 冰糖/茉莉/苏打（冰糖并入茉莉，阈值 0.70），音色低置信时用性别头 female(阈值 0.60) 兜底；320 条评测集最终音色准确率 88.4%（旧模型 72.5%）。
 - **按类别选音色（全部预置音色，无 voicedesign）**：**旁白固定「白桦」（男声）；对话按内嵌分类模型结果映射：女性→茉莉、男性/未知/低置信度→苏打**；非角色与短引号不拆，合回旁白。
 - **对话不再带 user 指令（v2.10.1）**：统一走 `mimo-v2.5-tts` 预置音色，裸文本提交（请求里只有 assistant 文本 + audio.voice），不再用 voicedesign，也不再拼【角色】【场景】【指导】或 `(风格)` 标签；v2.10.0 的导演指令实测更做作，已去掉。
-- **听书提供商可选（v2.10.3）**：`设置 → 听书` 里点击「当前提供商」循环切换：
-  - `MiMo TTS`（默认）：`mimo-v2.5-tts` 预置音色（白桦/冰糖/茉莉/苏打），需填 MiMo API Key；
-  - `DeepSeek TTS`：`POST https://api.deepseek.com/v1/tools/tts`（`format=pcm`，24kHz 16bit 单声道），音色 `tide`(男)/`stella`(女)，旁白与男声用 tide、女声用 stella，需填 DeepSeek API Key；
-  - `MiMo+DeepSeek 混用`：**旁白（含章节标题）走 DeepSeek `tide` 男声**，对话走 MiMo（冰糖/茉莉/苏打）；两个 Key 都要填。
+- **听书（MiMo TTS）**：`设置 → 听书` 填写 MiMo API Key；`mimo-v2.5-tts` 预置音色（白桦/茉莉/苏打）。
 - **章节标题独立生成 TTS + 段落间隔（v2.10.2）**：
   - `TtsService` 先按行处理：**章节标题行（`ChapterSplitter.isHeading`）单独成为一个朗读单元**，不和前后正文合并（不再把标题和正文拼在一次请求里）；同一行内再按引号拆旁白/对话、超长按句末切。
   - 单元之间插入静音：**标题后 450ms、换段落后 320ms、章末 300ms**（PCM 静音帧写入 AudioTrack，暂停时也会停住）。
