@@ -57,10 +57,7 @@ final class ChapterSplitter {
     /** 单个候选行判定（不做上下文判断） */
     static Candidate classify(int start, int end, String rawLine) {
         String t = rawLine.trim();
-        if (t.isEmpty() || t.length() > 48) return null;
-        if (t.indexOf('。') >= 0) return null;           // 有句号基本是正文
-        char last = t.charAt(t.length() - 1);
-        if ("、，,；;：:".indexOf(last) >= 0) return null; // 标题不会以这些结尾
+        if (t.isEmpty() || t.length() > 100) return null;
 
         // 去掉首尾成对括号/“正文”前缀后再判断
         String body = t;
@@ -68,13 +65,24 @@ final class ChapterSplitter {
         body = stripBrackets(body);
         if (body.isEmpty()) return null;
 
-        // 含逗号且偏长的基本是正文句子
-        if (t.indexOf('，') >= 0 && t.length() > 20) return null;
         Matcher m = DI_STRONG.matcher(body);
         if (m.find() && m.start() == 0) {
             if (looksLikeProseRest(body, m.end())) return null;
-            return new Candidate(start, end, t, "strong", parseNumber(m.group(1)));
+            String marker = body.substring(m.end() - 1, m.end());
+            // “第X节”容易与正文“第一节课…”混淆，仍走严格过滤
+            if (!"节".equals(marker)) {
+                // 章/回/卷/集/部/篇/话：番茄章节标题常带逗号、句号且较长，直接采纳
+                return new Candidate(start, end, t, "strong", parseNumber(m.group(1)));
+            }
+            if (strictTitle(t)) {
+                return new Candidate(start, end, t, "strong", parseNumber(m.group(1)));
+            }
+            return null;
         }
+
+        // 非强标记行按原规则过滤正文句子
+        if (!strictTitle(t)) return null;
+
         m = JUAN.matcher(body);
         if (m.find()) {
             return new Candidate(start, end, t, "strong", parseNumber(m.group(1)));
@@ -102,6 +110,16 @@ final class ChapterSplitter {
             }
         }
         return null;
+    }
+
+    /** 普通行标题过滤：无句号、不以标点结尾、含逗号时不能过长、长度<=48 */
+    private static boolean strictTitle(String t) {
+        if (t.length() > 48) return false;
+        if (t.indexOf('。') >= 0) return false;
+        char last = t.charAt(t.length() - 1);
+        if ("、，,；;：:".indexOf(last) >= 0) return false;
+        if (t.indexOf('，') >= 0 && t.length() > 20) return false;
+        return true;
     }
 
     private static boolean looksLikeProseRest(String body, int afterMarker) {
