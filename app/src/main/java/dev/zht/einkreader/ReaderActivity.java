@@ -74,6 +74,12 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     private static final long VOLUME_DEBOUNCE_MS = 350L;
     private final Handler main = new Handler(Looper.getMainLooper());
 
+    // 听书（本地 mp4）
+    private AudioPlayer audioPlayer;
+    private TextView audioBtn;
+    private boolean audioPreparing = false;
+    private boolean audioAdvancing = false;
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         Prefs.init(this);
@@ -124,6 +130,10 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
         btns.addView(toolBtn("下章", new View.OnClickListener() {
             @Override public void onClick(View v) { openChapter(curChapter + 1, 0); }
         }), Ui.weight1());
+        audioBtn = toolBtn("听书", new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleAudio(); }
+        });
+        btns.addView(audioBtn, Ui.weight1());
         btns.addView(toolBtn("设置", new View.OnClickListener() {
             @Override public void onClick(View v) { showSettings(); }
         }), Ui.weight1());
@@ -385,6 +395,9 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
 
     private void relayout(int offset) {
         if (text == null || chapters.isEmpty()) return;
+        if (!audioAdvancing && chapters.size() > 0 && chapterIndexFor(offset) != curChapter) {
+            stopAudio(false);
+        }
         int w = pageView.getWidth(), h = pageView.getHeight();
         if (w <= 0 || h <= 0) { pendingOffset = offset; applyStyle(); return; }
         lastW = w;
@@ -413,6 +426,7 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
             toast(idx < 0 ? "已经是第一页" : "已经是最后一页");
             return;
         }
+        if (!audioAdvancing && idx != curChapter) stopAudio(false);
         int w = lastW > 0 ? lastW : pageView.getWidth();
         int h = lastH > 0 ? lastH : pageView.getHeight();
         int contentW = Math.max(60, w - marginLpx - marginRpx);
@@ -897,9 +911,130 @@ public final class ReaderActivity extends Activity implements PageView.Listener 
     }
 
     @Override protected void onDestroy() {
+        stopAudio(false);
         saveProgress();
         SyncStore.export(getApplicationContext());
         super.onDestroy();
+    }
+
+    // ---------------- 听书（本地 mp4） ----------------
+
+    private void toggleAudio() {
+        boolean active = audioPreparing || (audioPlayer != null && audioPlayer.isActive());
+        if (active) {
+            stopAudio(true);
+        } else {
+            startAudio(curChapter);
+        }
+    }
+
+    private void updateAudioBtn() {
+        if (audioBtn == null) return;
+        boolean active = audioPreparing || (audioPlayer != null && audioPlayer.isActive());
+        audioBtn.setText(active ? "停止" : "听书");
+    }
+
+    private void stopAudio(boolean showToast) {
+        boolean wasActive = audioPreparing || (audioPlayer != null && audioPlayer.isActive());
+        audioPreparing = false;
+        if (audioPlayer != null) audioPlayer.stop();
+        updateAudioBtn();
+        if (showToast && wasActive) toast("已停止听书");
+    }
+
+    private void showAudioMissing(String msg) {
+        new AlertDialog.Builder(this)
+                .setTitle("需要下载音频")
+                .setMessage(msg)
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private void startAudio(final int chapterIdx) {
+        if (text == null || chapters.isEmpty() || chapterIdx < 0 || chapterIdx >= chapters.size()) return;
+        if (audioPreparing) return;
+        if (audioPlayer == null) audioPlayer = new AudioPlayer(this);
+
+        final String bookTitle = AudioFiles.bookTitle(path);
+        final File dir = AudioFiles.findAudioDir(path, bookTitle);
+        if (dir == null) {
+            showAudioMissing("未找到本书的听书目录。\n\n请自行下载音频到：\n"
+                    + new File(AudioFiles.defaultRoot(), bookTitle).getAbsolutePath()
+                    + "\n\n文件命名示例：57-第57章 xxx.mp4");
+            return;
+        }
+
+        final String title = chapters.get(chapterIdx).title;
+        final int num = AudioFiles.chapterNumber(title);
+        final File src = AudioFiles.findChapterFile(dir, num, title);
+        if (src == null) {
+            showAudioMissing("未找到本章音频（" + (num > 0 ? "第 " + num + " 章" : title) + "）。\n\n请自行下载到：\n"
+                    + dir.getAbsolutePath() + "/");
+            return;
+        }
+
+        audioPreparing = true;
+        updateAudioBtn();
+        toast("准备播放：" + src.getName());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final File playable = AudioFiles.playable(ReaderActivity.this, src);
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        audioPreparing = false;
+                        if (isFinishing() || isDestroyed()) {
+                            updateAudioBtn();
+                            return;
+                        }
+                        if (playable == null || !playable.isFile()) {
+                            updateAudioBtn();
+                            toast("音频文件不可用");
+                            return;
+                        }
+                        if (audioPlayer == null) audioPlayer = new AudioPlayer(ReaderActivity.this);
+                        audioPlayer.play(playable, new AudioPlayer.Listener() {
+                            @Override public void onPrepared() {
+                                updateAudioBtn();
+                            }
+
+                            @Override public void onCompletion() {
+                                onAudioCompleted(chapterIdx);
+                            }
+
+                            @Override public void onError(String msg) {
+                                updateAudioBtn();
+                                toast(msg);
+                            }
+                        });
+                        updateAudioBtn();
+                    }
+                });
+            }
+        }, "audio-prep").start();
+    }
+
+    /** 当前章播放完：自动接下一章（若下一章音频存在） */
+    private void onAudioCompleted(int finishedChapter) {
+        int next = finishedChapter + 1;
+        if (next < chapters.size()) {
+            File dir = AudioFiles.findAudioDir(path, AudioFiles.bookTitle(path));
+            if (dir != null) {
+                String nt = chapters.get(next).title;
+                File nf = AudioFiles.findChapterFile(dir, AudioFiles.chapterNumber(nt), nt);
+                if (nf != null) {
+                    audioAdvancing = true;
+                    openChapter(next, 0);
+                    audioAdvancing = false;
+                    startAudio(next);
+                    return;
+                }
+            }
+            stopAudio(false);
+            showAudioMissing("下一章音频不存在，请自行下载。");
+            return;
+        }
+        stopAudio(false);
+        toast("已播放完全书");
     }
 
     private void toast(String s) {
