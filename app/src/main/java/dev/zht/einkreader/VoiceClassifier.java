@@ -20,14 +20,14 @@ import java.util.Map;
  * 输入走与训练一致的模板：【“目标引文”】 整段上下文 + " 目标引文：引文"。
  *
  * 模型输出（顺序固定）：logits_qc(3) / logits_voice(3) / logits_gender(3) / logits_age(5)。
- * 音色头 3 类为 冰糖 / 茉莉 / 苏打；业务已忽略「冰糖」（幼儿女性），统一并入茉莉。
+ * 音色头 3 类为 冰糖 / 茉莉 / 苏打；业务统一用「冰糖」读女声（含幼儿女性），「茉莉」已雪藏。
  */
 final class VoiceClassifier {
     private static final int MAX_LEN = 256;
     private static final int VOICE_SUODA = 2;   // logits_voice: 0=冰糖 1=茉莉 2=苏打
 
     static final class Result {
-        String label;        // 预置音色名：茉莉 / 苏打
+        String label;        // 预置音色名：冰糖 / 苏打
         float conf;          // 音色头置信度
         String quoteClass;   // dialogue / non_dialogue / uncertain
         float qcConf;        // qc 头置信度
@@ -94,7 +94,7 @@ final class VoiceClassifier {
                 int vi = argmax(logitsVoice);
                 int gi = argmax(logitsGender);
                 Result out = new Result();
-                out.label = vi == VOICE_SUODA ? "苏打" : "茉莉";   // 冰糖(0) 已忽略，并入茉莉
+                out.label = vi == VOICE_SUODA ? "苏打" : "冰糖";   // 女声统一用冰糖，茉莉雪藏
                 out.conf = softmaxAt(logitsVoice, vi);
                 out.quoteClass = qi == 0 ? "dialogue" : (qi == 1 ? "non_dialogue" : "uncertain");
                 out.qcConf = softmaxAt(logitsQc, qi);

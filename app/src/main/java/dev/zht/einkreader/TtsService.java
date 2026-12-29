@@ -70,20 +70,21 @@ public final class TtsService extends Service {
 
     // 音色表（全部走预置音色，不用 voicedesign）：
     //   旁白                 → 白桦（男声，讲故事）
-    //   女性（含幼儿女性）   → 茉莉
+    //   女性（含幼儿女性）   → 冰糖（茉莉已雪藏）
     //   其余男性 / 未知       → 苏打
     private static final Map<String, String> PRESET_VOICE = new HashMap<>();
     static {
-        PRESET_VOICE.put("茉莉", "茉莉");
+        PRESET_VOICE.put("冰糖", "冰糖");
+        PRESET_VOICE.put("茉莉", "冰糖");
         PRESET_VOICE.put("苏打", "苏打");
-        PRESET_VOICE.put("女性", "茉莉");
+        PRESET_VOICE.put("女性", "冰糖");
         PRESET_VOICE.put("青年男性", "苏打");
         PRESET_VOICE.put("老年男性", "苏打");
         PRESET_VOICE.put("幼儿男性", "苏打");
         PRESET_VOICE.put("未知", "苏打");
-        PRESET_VOICE.put("青年女性", "茉莉");
-        PRESET_VOICE.put("老年女性", "茉莉");
-        PRESET_VOICE.put("幼儿女性", "茉莉");
+        PRESET_VOICE.put("青年女性", "冰糖");
+        PRESET_VOICE.put("老年女性", "冰糖");
+        PRESET_VOICE.put("幼儿女性", "冰糖");
     }
     /** 旁白固定预置音色「白桦」（男声） */
     private static final String NARRATOR_VOICE = "白桦";
@@ -91,7 +92,7 @@ public final class TtsService extends Service {
     private static final String DEFAULT_VOICE_LABEL = "未知";
     /** 音色置信度低于此值时改用性别辅助头兜底 */
     private static final float CONF_FALLBACK = 0.70f;
-    /** 性别头判为 female 且置信度不低于此值时，兜底用茉莉 */
+    /** 性别头判为 female 且置信度不低于此值时，兜底用冰糖 */
     private static final float GENDER_FALLBACK = 0.60f;
     /** qc 头判定为 non_dialogue 且置信度不低于此值时，合回旁白 */
     private static final float QC_NON_DIALOGUE_THRESHOLD = 0.50f;
@@ -448,7 +449,7 @@ public final class TtsService extends Service {
             } else if (r.conf >= CONF_FALLBACK) {
                 u.label = r.label;
             } else if ("female".equals(r.gender) && r.genderConf >= GENDER_FALLBACK) {
-                u.label = "茉莉";   // 音色头低置信，用性别头兜底
+                u.label = "冰糖";   // 音色头低置信，用性别头兜底
             } else {
                 u.label = null;   // 低置信 → 苏打
             }
