@@ -78,4 +78,8 @@ final class Prefs {
     /** 书架排序：0 最近阅读 / 1 标题 / 2 大小 / 3 文件时间 */
     static int shelfSort() { return sp.getInt("shelfSort", 0); }
     static void setShelfSort(int v) { sp.edit().putInt("shelfSort", v).apply(); }
+
+    /** 听书时播放背景音乐（天空之城） */
+    static boolean bgmOn() { return sp.getBoolean("bgmOn", true); }
+    static void setBgmOn(boolean v) { sp.edit().putBoolean("bgmOn", v).apply(); }
 }

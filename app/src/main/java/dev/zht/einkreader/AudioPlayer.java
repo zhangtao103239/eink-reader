@@ -50,6 +50,7 @@ final class AudioPlayer {
         current = file;
         active = true;
         stop = false;
+        if (Prefs.bgmOn()) BgmPlayer.start(ctx);
         thread = new Thread(new Runnable() {
             @Override public void run() {
                 decodeLoop(file, listener);
@@ -70,6 +71,7 @@ final class AudioPlayer {
             } catch (Throwable ignored) {
             }
         }
+        BgmPlayer.pause();
     }
 
     private void post(Runnable r) {
@@ -191,6 +193,7 @@ final class AudioPlayer {
                 });
             }
         } finally {
+            BgmPlayer.pause();
             try { if (track != null) { track.stop(); track.release(); } } catch (Throwable ignored) {}
             try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable ignored) {}
             try { if (raf != null) raf.close(); } catch (Throwable ignored) {}

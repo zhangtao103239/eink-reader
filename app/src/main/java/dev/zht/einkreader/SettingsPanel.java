@@ -247,7 +247,7 @@ final class SettingsPanel {
                 cb));
 
         // 开关项
-        final TextView[] toggle = new TextView[6];
+        final TextView[] toggle = new TextView[7];
         toggle[0] = Ui.btn(a, indentLabel(), new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Prefs.setIndent(!Prefs.indent());
@@ -310,6 +310,16 @@ final class SettingsPanel {
         });
         box.addView(gap(a, 6));
         box.addView(toggle[5]);
+
+        toggle[6] = Ui.btn(a, bgmLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Prefs.setBgmOn(!Prefs.bgmOn());
+                toggle[6].setText(bgmLabel());
+                cb.changed();
+            }
+        });
+        box.addView(gap(a, 6));
+        box.addView(toggle[6]);
 
         // 字体
         box.addView(gap(a, 14));
@@ -486,6 +496,7 @@ final class SettingsPanel {
     private static String keepLabel() { return "阅读时保持常亮：" + (Prefs.keepOn() ? "开" : "关"); }
     private static String tapBothLabel() { return "左右点击都到下一页：" + (Prefs.tapBothNext() ? "开" : "关"); }
     private static String swipeBothLabel() { return "左滑右滑都到下一页：" + (Prefs.swipeBothNext() ? "开" : "关"); }
+    private static String bgmLabel() { return "听书时播放背景音乐：" + (Prefs.bgmOn() ? "开" : "关"); }
     private static String fullscreenLabel() { return "沉浸式全屏（隐藏系统栏）：" + (Prefs.fullscreen() ? "开" : "关"); }
 
     private static View gap(Activity a, int dp) {
