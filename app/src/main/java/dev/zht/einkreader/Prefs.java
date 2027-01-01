@@ -75,6 +75,10 @@ final class Prefs {
     static String ttsKey() { return sp.getString("ttsKey", ""); }
     static void setTtsKey(String v) { sp.edit().putString("ttsKey", v == null ? "" : v.trim()).apply(); }
 
+    /** 听书时使用 Qwen 联合模型（音色 + 表演，需外置模型文件） */
+    static boolean qwenVoice() { return sp.getBoolean("qwenVoice", true); }
+    static void setQwenVoice(boolean v) { sp.edit().putBoolean("qwenVoice", v).apply(); }
+
     /** 听书时播放内置背景音乐 */
     static boolean bgmOn() { return sp.getBoolean("bgmOn", true); }
     static void setBgmOn(boolean v) { sp.edit().putBoolean("bgmOn", v).apply(); }

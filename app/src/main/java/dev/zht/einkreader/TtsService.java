@@ -114,6 +114,7 @@ public final class TtsService extends Service {
         String label;      // 预分类结果
         boolean narratorRead; // 分类为"非角色"→ 不换音色，合回旁白
         boolean heading;   // 章节标题行：独立成一个朗读单元（不和正文合并）
+        String styleTag;   // Qwen 表演标签（如 "(愤怒 语速偏快)"），拼在 TTS 正文前
         int gapAfterMs;    // 本单元播完后的静音间隔（段落 320ms / 标题 450ms / 章末 300ms）
     }
 
@@ -358,11 +359,12 @@ public final class TtsService extends Service {
         }, "tts-prepare").start();
     }
 
-    /** 后台线程：按行切分（标题行独立单元）→ 按引号拆 → 分类 → 合并旁白 → 算段落静音 → 起预取与播放 */
+    /** 后台线程：按行切分（标题行独立单元）→ 按引号拆 → 整章批量分类 → 合并旁白 → 算段落静音 → 起预取与播放 */
     private void prepareAndPlay(final String text, final int gen, final int startId) {
         if (!alive(gen)) return;
         VoiceClassifier vc = VoiceClassifier.get(getApplicationContext());
-        List<Unit> merged = new ArrayList<>();
+        QwenJointClassifier qwen = Prefs.qwenVoice() ? QwenJointClassifier.get(getApplicationContext()) : null;
+        List<List<Unit>> lineUnits = new ArrayList<>();
         int n = text.length();
         int pos = 0;
         while (pos <= n) {
@@ -375,9 +377,9 @@ public final class TtsService extends Service {
                     if (ChapterSplitter.isHeading(line)) {
                         // 章节标题行：独立成一个朗读单元（不和正文合并，单独一次 TTS 请求）
                         Unit h = makeUnit(text, pos, le, false);
-                        if (h != null) { h.heading = true; merged.add(h); }
+                        if (h != null) { h.heading = true; List<Unit> one = new ArrayList<>(); one.add(h); lineUnits.add(one); }
                     } else {
-                        merged.addAll(splitLine(text, pos, le, vc, gen));
+                        lineUnits.add(splitRaw(text, pos, le));
                     }
                 }
             }
@@ -385,6 +387,24 @@ public final class TtsService extends Service {
             pos = nl + 1;
         }
         if (!alive(gen)) return;
+
+        // 整章批量分类（Qwen 一次 forward 出音色 + 表演；不可用时回退 MiniRBT 逐条）
+        if (qwen != null) {
+            classifyQwenBatch(text, lineUnits, qwen, gen);
+        } else {
+            for (List<Unit> line : lineUnits) {
+                for (Unit u : line) {
+                    if (!u.dialogue) continue;
+                    if (!alive(gen)) return;
+                    VoiceClassifier.Result r = vc == null ? null : vc.classify(paragraphAround(u.start, u.text.length()), u.text);
+                    if (r != null) applyVoiceResult(u, r.label, r.conf, r.quoteClass, r.qcConf, r.gender, r.genderConf);
+                }
+            }
+        }
+        if (!alive(gen)) return;
+
+        List<Unit> merged = new ArrayList<>();
+        for (List<Unit> line : lineUnits) merged.addAll(mergeLine(text, line));
         if (merged.isEmpty()) { main.post(stopSelfRunnable); return; }
 
         // 单元间隔：标题后 450ms；换行（新段落）后 320ms；章末 300ms
@@ -416,8 +436,56 @@ public final class TtsService extends Service {
         t.start();
     }
 
-    /** 单行切分：按引号拆旁白/对话（<3 字不拆）→ 超长按句末切 → ONNX 分类 → 行内合并相邻旁白 */
-    private List<Unit> splitLine(String text, int from, int to, VoiceClassifier vc, int gen) {
+    /** 整章批量分类：音色输入与表演输入分别批量送入 Qwen（一次 forward 出 7 头） */
+    private void classifyQwenBatch(final String text, List<List<Unit>> lineUnits,
+                                   QwenJointClassifier qwen, final int gen) {
+        List<String> voiceTexts = new ArrayList<>();
+        List<Unit> voiceUnits = new ArrayList<>();
+        List<String> styleTexts = new ArrayList<>();
+        List<Unit> styleUnits = new ArrayList<>();
+        for (List<Unit> line : lineUnits) {
+            for (Unit u : line) {
+                if (u.dialogue) {
+                    voiceTexts.add(QwenJointClassifier.buildVoiceInput(widePara(text, u), u.text));
+                    voiceUnits.add(u);
+                }
+                styleTexts.add(QwenJointClassifier.buildStyleInput(u.dialogue,
+                        styleBefore(text, u), u.text, styleAfter(text, u)));
+                styleUnits.add(u);
+            }
+        }
+        final int BATCH = 4;
+        for (int i = 0; i < voiceTexts.size(); i += BATCH) {
+            if (!alive(gen)) return;
+            int to = Math.min(voiceTexts.size(), i + BATCH);
+            java.util.List<QwenJointClassifier.Result> rs;
+            try { rs = qwen.runBatch(voiceTexts.subList(i, to)); }
+            catch (Throwable t) { rs = null; }
+            if (rs == null) continue;
+            for (int k = 0; k < rs.size(); k++) {
+                QwenJointClassifier.Result qr = rs.get(k);
+                if (qr == null || i + k >= voiceUnits.size()) continue;
+                applyVoiceResult(voiceUnits.get(i + k), qr.label, qr.conf, qr.quoteClass,
+                        qr.qcConf, qr.gender, qr.genderConf);
+            }
+        }
+        for (int i = 0; i < styleTexts.size(); i += BATCH) {
+            if (!alive(gen)) return;
+            int to = Math.min(styleTexts.size(), i + BATCH);
+            java.util.List<QwenJointClassifier.Result> rs;
+            try { rs = qwen.runBatch(styleTexts.subList(i, to)); }
+            catch (Throwable t) { rs = null; }
+            if (rs == null) continue;
+            for (int k = 0; k < rs.size(); k++) {
+                QwenJointClassifier.Result qr = rs.get(k);
+                if (qr == null || i + k >= styleUnits.size()) continue;
+                styleUnits.get(i + k).styleTag = renderStyleTag(qr);
+            }
+        }
+    }
+
+    /** 单行切分（纯切分，不分类）：按引号拆旁白/对话（<3 字不拆）→ 超长按句末切 */
+    private List<Unit> splitRaw(String text, int from, int to) {
         List<Unit> raw = new ArrayList<>();
         splitByQuote(text, from, to, raw);
         List<Unit> split = new ArrayList<>();
@@ -436,24 +504,11 @@ public final class TtsService extends Service {
                 split.add(u);
             }
         }
-        for (Unit u : split) {
-            if (!u.dialogue) continue;
-            if (!alive(gen)) return split;
-            VoiceClassifier.Result r = vc == null ? null : vc.classify(paragraphAround(u.start, u.text.length()), u.text);
-            if (r == null) {
-                u.label = null;   // 未识别，fetch 时兜底苏打
-            } else if ("non_dialogue".equals(r.quoteClass) && r.qcConf >= QC_NON_DIALOGUE_THRESHOLD) {
-                u.narratorRead = true;   // 非角色不换音色，合回旁白
-            } else if ("uncertain".equals(r.quoteClass)) {
-                u.label = null;   // uncertain → 苏打
-            } else if (r.conf >= CONF_FALLBACK) {
-                u.label = r.label;
-            } else if ("female".equals(r.gender) && r.genderConf >= GENDER_FALLBACK) {
-                u.label = "冰糖";   // 音色头低置信，用性别头兜底
-            } else {
-                u.label = null;   // 低置信 → 苏打
-            }
-        }
+        return split;
+    }
+
+    /** 行内合并：相邻旁白（或非角色）按 MAX_SEG 与表演标签合并成一个朗读单元 */
+    private List<Unit> mergeLine(String text, List<Unit> split) {
         List<Unit> out = new ArrayList<>();
         Unit acc = null;
         for (Unit u : split) {
@@ -465,13 +520,16 @@ public final class TtsService extends Service {
                     acc.text = u.text;
                     acc.dialogue = false;
                     acc.narratorRead = true;
-                } else if (u.start + u.text.length() - acc.start > MAX_SEG) {
+                    acc.styleTag = u.styleTag;
+                } else if (u.start + u.text.length() - acc.start > MAX_SEG
+                        || !sameStyleTag(acc.styleTag, u.styleTag)) {
                     out.add(acc);
                     acc = new Unit();
                     acc.start = u.start;
                     acc.text = u.text;
                     acc.dialogue = false;
                     acc.narratorRead = true;
+                    acc.styleTag = u.styleTag;
                 } else {
                     acc.text = text.substring(acc.start, Math.min(u.start + u.text.length(), text.length()));
                 }
@@ -482,6 +540,73 @@ public final class TtsService extends Service {
         }
         if (acc != null) out.add(acc);
         return out;
+    }
+
+    /** 音色决策（与桌面端一致）：qc 门控 + 置信度阈值 + 性别兜底 */
+    private static void applyVoiceResult(Unit u, String label, float conf, String quoteClass, float qcConf,
+                                         String gender, float genderConf) {
+        if ("non_dialogue".equals(quoteClass) && qcConf >= QC_NON_DIALOGUE_THRESHOLD) {
+            u.narratorRead = true;   // 非角色不换音色，合回旁白
+        } else if ("uncertain".equals(quoteClass)) {
+            u.label = null;   // uncertain → 苏打
+        } else if (conf >= CONF_FALLBACK) {
+            u.label = label;
+        } else if ("female".equals(gender) && genderConf >= GENDER_FALLBACK) {
+            u.label = "冰糖";   // 音色头低置信，用性别头兜底
+        } else {
+            u.label = null;   // 低置信 → 苏打
+        }
+    }
+
+    private static boolean sameStyleTag(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    /** Qwen 音色模型的宽上下文：目标段前后各扩到约 450 字，对齐到行边界 */
+    private static String widePara(String text, Unit u) {
+        int len = text.length();
+        int a = Math.max(0, Math.min(u.start, len) - 230);
+        int b = Math.min(len, u.start + u.text.length() + 230);
+        while (a > 0 && text.charAt(a - 1) != '\n') a--;
+        while (b < len && text.charAt(b) != '\n') b++;
+        return text.substring(a, b);
+    }
+
+    /** 表演模型用的前后上下文（宽上下文训练：单侧约 255 字，换行归一成空格） */
+    private static final int STYLE_CTX_CHARS = 255;
+
+    private static String styleBefore(String text, Unit u) {
+        int start = Math.max(0, Math.min(u.start, text.length()));
+        int a = Math.max(0, start - STYLE_CTX_CHARS);
+        return normalizeCtx(text.substring(a, start));
+    }
+
+    private static String styleAfter(String text, Unit u) {
+        int end = Math.min(text.length(), u.start + u.text.length());
+        int b = Math.min(text.length(), end + STYLE_CTX_CHARS);
+        return normalizeCtx(text.substring(end, b));
+    }
+
+    private static String normalizeCtx(String s) {
+        if (s == null) return "";
+        return s.replace('\r', ' ').replace('\n', ' ').replace('\u3000', ' ').trim();
+    }
+
+    /** Qwen 表演模型结果 -> MiMo 行内标签（与桌面端一致） */
+    private static String renderStyleTag(QwenJointClassifier.Result sr) {
+        if (sr == null) return "";
+        java.util.List<String> tags = new ArrayList<>();
+        if (sr.emotionConf >= 0.25f && sr.emotion != null && !sr.emotion.isEmpty()) tags.add(sr.emotion);
+        if (sr.paceConf >= 0.40f) {
+            if ("慢".equals(sr.pace)) tags.add("语速缓慢");
+            else if ("快".equals(sr.pace)) tags.add("语速偏快");
+        }
+        if (sr.intensityConf >= 0.50f) {
+            if ("强".equals(sr.intensity)) tags.add("提高音量");
+            else if ("弱".equals(sr.intensity)) tags.add("轻声");
+        }
+        if (tags.isEmpty()) return "";
+        return "(" + String.join(" ", tags) + ")";
     }
 
     private final Runnable stopSelfRunnable = new Runnable() {
@@ -763,7 +888,9 @@ public final class TtsService extends Service {
             voice = PRESET_VOICE.get(label);
             if (voice == null) voice = PRESET_VOICE.get(DEFAULT_VOICE_LABEL);
         }
-        fetchStream(speakText(u), MODEL, voice, q, gen);
+        String content = speakText(u);
+        if (u.styleTag != null && !u.styleTag.isEmpty()) content = u.styleTag + content;
+        fetchStream(content, MODEL, voice, q, gen);
     }
 
     /** 该段所在整段文字（用于分类模型输入） */

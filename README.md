@@ -158,3 +158,17 @@ app/src/main/java/dev/zht/einkreader/
 - `Paginator.build` 在组装显示串时，于**行首禁则类标点**（`、。，．！？：；）】」』》〉”’…％‰,.;:!?)]}"'`）前插入零宽空格 U+200B → 允许它们出现在下一行行首，上一行因此可以排满，不再被“标点不能打头”硬挤短。
 - 同时在**行尾禁则类标点**（`（【「『《〈“‘([{`）后插入 U+200B → 允许开括号/引号留在行尾。
 - 零宽空格只影响 Android 的换行点，渲染不占宽度，`map[]` 对应的字符位置保持不变（听书/进度偏移不受影响）。
+
+## v2.11.0：Qwen3-0.6B 联合模型（音色 + 表演 7 头，外置）
+
+- `QwenJointClassifier.java`：单个 Qwen3-0.6B ONNX（int8，约 600MB）同时输出
+  `logits_qc(3) / logits_voice(3) / logits_gender(3) / logits_age(5)` +
+  `logits_emotion(7) / logits_intensity(3) / logits_pace(3)`；
+  输入两套模板（音色 `【“引文”】 整段 + " 目标引文：引文"`、表演 `[类型]/[前文]/[当前]/[后文]`），
+  分词用 `QwenTokenizer`（assets/tts/qwen/vocab.json + merges.txt，Qwen3 BPE）。
+- 模型外置：`/sdcard/Android/data/dev.zht.einkreader/files/qwen/qwen_joint_int8.onnx`
+  （`adb push` 即可；也支持 app 内部 `files/qwen/`）。缺失时自动回退 MiniRBT `model_int8.onnx`。
+- `TtsService.prepareAndPlay` 改为**整章先切分再批量分类**（批大小 4，一次 forward 出 7 头），
+  然后按 `styleTag`（如 `(愤怒 语速偏快)`）拼在 TTS 正文前 + 按 qc/voice/gender 阈值选音色（与桌面端一致）。
+- `Prefs.qwenVoice()` 开关（默认开）；关掉或模型缺失即回退旧的 MiniRBT 流程。
+- 自检：`QwenSelftest.run(ctx)`（在设备上验证分词 + 7 头输出）。
