@@ -17,7 +17,7 @@ import java.util.Map;
 /**
  * Qwen3-0.6B 共用 backbone（音色 + 表演 7 头）ONNX int8 分类器。
  *
- * 模型文件：外置 `<app files>/qwen/qwen_joint_int8.onnx`（约 600MB，adb push 或首次联网下载）；
+ * 模型文件：外置 `<app files>/qwen/qwen_joint_opt_int8.onnx`（753MB，排除前 36 层 MatMul 量化版，adb push）；
  * 分词器：assets/tts/qwen/{vocab.json,merges.txt}（Qwen3 BPE）。
  * 输入两套模板（与训练一致）：
  *   音色：`【“引文”】 整段上下文 + " 目标引文：引文"`
@@ -71,14 +71,20 @@ final class QwenJointClassifier {
 
     /** 模型路径：优先外部文件目录（adb push 方便），其次内部 files 目录 */
     static File modelFile(Context c) {
-        File ext = c.getExternalFilesDir(null);
-        if (ext != null) {
-            File f = new File(new File(ext, "qwen"), "qwen_joint_int8.onnx");
-            if (f.isFile() && f.length() > 16L * 1024 * 1024) return f;
+        // 优先最优版（opt_int8，前 36 层 MatMul fp32），其次普通的 qwen_joint_int8.onnx
+        String[] names = {"qwen_joint_opt_int8.onnx", "qwen_joint_int8.onnx"};
+        File[] dirs = {c.getExternalFilesDir(null), c.getFilesDir()};
+        for (File base : dirs) {
+            if (base == null) continue;
+            File dir = new File(base, "qwen");
+            for (String n : names) {
+                File f = new File(dir, n);
+                if (f.isFile() && f.length() > 16L * 1024 * 1024) return f;
+            }
         }
         File dir = new File(c.getFilesDir(), "qwen");
         if (!dir.isDirectory()) dir.mkdirs();
-        return new File(dir, "qwen_joint_int8.onnx");
+        return new File(dir, names[0]);
     }
 
     static synchronized QwenJointClassifier get(Context c) {
